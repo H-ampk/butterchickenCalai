@@ -1,8 +1,6 @@
 # API連携方針
 
-フロントエンドとバックエンドの連携方針です。この文書は実装済みの契約ではありません。
-
-この改訂は [Issue #42](https://github.com/H-ampk/butterchickenCalai/issues/42) に、開発責任者との設計検討で採用した読み取り方針を記録します。学科長・企業側の承認や、チーム全体の正式レビューが完了したという意味ではありません。Workers API、D1 の migration、フロントエンドの実装は、この改訂では変えていません。
+[Issue #42](https://github.com/H-ampk/butterchickenCalai/issues/42) の読み取り方針と判断履歴を維持し、現行実装と書き込み案を区別します。読み取りは開発責任者との設計検討で採用した方針です。書き込みは未決定で、チーム全体の正式レビューや学科長・企業側の承認を示すものではありません。
 
 [Issue #4](https://github.com/H-ampk/butterchickenCalai/issues/4) は、この仕様作業の再編成前の Issue です。仕様の合意が終わったという意味では扱いません。読み取りの実装は [Issue #45](https://github.com/H-ampk/butterchickenCalai/issues/45) の範囲です。#45 は、下の「開発責任者との設計検討で採用した方針」を読み取りの前提にします。学科長・企業側の未決定事項を、#45 の実装の中で埋めません。
 
@@ -17,10 +15,18 @@
 | 学科長・企業側への確認事項 | 商品の中身や公開の業務判断。この改訂では確定しない | 「学科長・企業側への確認事項」 |
 | 開発チーム内での未決定事項 | 上の決定のあとにも残る実装上の項目 | 「開発チーム内での未決定事項」 |
 | 将来の拡張機能 | 今回の店舗・割引の必須項目にしないもの | 「将来の拡張機能」 |
-
-店舗・割引の Workers API と、そのデータを置く D1 のスキーマは未実装です。ローカルの Wrangler と `GET /__health` は [workers-local.md](workers-local.md) にあり、店舗・割引 API でも、この文書の決定でもありません。未実装の処理を、実装済みの契約としては書きません。設計検討で採用した方針を、学科長・企業側の承認済みとしては書きません。
+| 今回の技術案 | 実装・採用前の契約と例 | 「書き込みAPIの技術的な採用候補（#42）」 |
 
 ## 現行の実装
+
+調査基準は `origin/main` の `d667c18`。旧稿の「Workers と D1 は未実装」は読み取り実装前の記録です。関連 Issue の完了状態とは分けて扱います。
+
+| 範囲 | main で確認した差分 |
+| --- | --- |
+| #45・#50 | [Workers](../workers/src/readApi/handleReadApi.ts) は下記の公開 GET 5 本をローカル D1 で処理。店舗検索、公開条件、期間判定、ページングを実装済み。該当パスの書き込みは現在 405、`Allow: GET` |
+| #63 | [初期 migration](../workers/migrations/0001_initial.sql) に 2 表、検索列、期間順序、外部キーと CASCADE、`idx_discounts_shop_id` がある。外部キーは D1 標準の検証を使用。座標は両方 NULL 可、片方 NULL 不可。実在日の検証は Workers が補う |
+| 開発用データ | [ローカル seed](../workers/seeds/development.sql) は店舗 4 件、割引 8 件。空住所、座標未確定、期間外、件名・本文とも NULL の非公開例も含む。migration と分離 |
+| #49・#58・Gmail | Workers の書き込み、認証・認可、本番取り込みは未実装。リモート D1 と本番デプロイも未了。[ローカル手順](workers-local.md) の `GET /__health` は店舗・割引 API の外 |
 
 ### 店舗の型
 
@@ -44,9 +50,9 @@ export interface Shop {
 | `latitude` | `number` | 緯度。地図と座標の有効判定 |
 | `longitude` | `number` | 経度。地図と座標の有効判定 |
 
-### 割引の暫定型
+### 割引の型
 
-[frontend/src/types/discount.ts](../frontend/src/types/discount.ts) に、前回草案へ合わせた暫定の `Discount` があります。コード上の合意済みの型ではありません。`subject` と `content` という名前、`startsAt` が `null` のときの意味は、型コメントでは未合意のままです。画面の一覧はこの型を表示していません。設計検討での意味は後の節にあり、この改訂では型コメントを変えていません。
+[Discount](../frontend/src/types/discount.ts) は `id`・`shopId` が string、`subject`・`content`・`startsAt`・`endsAt` が string または null の必須キーです。旧稿の暫定型から公開用の型になりました。`createdAt`・`updatedAt` は任意の string で、[現行の公開 JSON](../workers/src/readApi/publicJson.ts) は店舗・割引とも両項目を返しません。書き込み入力は公開型と別に定義する案です。
 
 ### モックと取得
 
@@ -54,24 +60,17 @@ export interface Shop {
 
 [frontend/src/api/mockDiscounts.ts](../frontend/src/api/mockDiscounts.ts) は、架空の割引を持っています。販売終了後の行も残しています。
 
-[frontend/src/api/shops.ts](../frontend/src/api/shops.ts) の `getShops()` の戻り値の型は `Promise<Shop[]>` です。画面は `getShops()` だけを使い、モック配列を直接参照しません。既定はモックで、API へ通信しません。`VITE_DATA_SOURCE=api` のときだけ、Workers の仮パスへ通信します。通信に失敗してもモックへは戻しません。
+[frontend/src/api/shops.ts](../frontend/src/api/shops.ts) の `getShops()` の戻り値の型は `Promise<Shop[]>` です。画面は `getShops()` だけを使い、モック配列を直接参照しません。既定はモックで、API へ通信しません。`VITE_DATA_SOURCE=api` のときだけ、Workers の一覧パスへ通信します。通信に失敗してもモックへは戻しません。
 
 前回のこの節は、`getShops()` が API へ通信しないと書いていました。[#81](https://github.com/H-ampk/butterchickenCalai/pull/81) のあと、既定のモックに加えて API モードがあります。この改訂でその記述を、実装に合わせています。
 
 地図画面 [frontend/src/pages/MapPage.tsx](../frontend/src/pages/MapPage.tsx) は、`name`、`address`、`latitude`、`longitude` を表示します。
 
-### 仮の一覧取得
+### 一覧取得
 
-[frontend/src/api/workersApi.ts](../frontend/src/api/workersApi.ts) のパスは、コード上の仮の値です。設計検討で採用したパスとは別です。この改訂では定数を変えていません。
+[#81](https://github.com/H-ampk/butterchickenCalai/pull/81) 後の仮パス `/shops` と `/discounts` は置換済みです。[workersApi.ts](../frontend/src/api/workersApi.ts) の `SHOP_LIST_PATH` は `/api/v1/shops`、`DISCOUNT_LIST_PATH` は `/api/v1/discounts` です。一覧はオブジェクトの `items` 配列を読み、配列だけの応答は拒否します。`limit` と `offset` はサーバー既定に任せ、`total` は読みません。
 
-| 定数 | 現行の仮パス |
-| --- | --- |
-| `PROVISIONAL_SHOP_LIST_PATH` | `GET /shops` |
-| `PROVISIONAL_DISCOUNT_LIST_PATH` | `GET /discounts` |
-
-仮のクライアントは、一覧の JSON が `items` 配列を持つオブジェクトであることを要求します。配列そのものを返す応答は形式不一致にします。`limit` と `offset` は付けません。コードのコメントは、既定値が未合意であると書いています。`total` は読みません。設計検討では既定値を採用していますが、この改訂ではクライアントを変えていません。
-
-店舗の要素は、`id`、`name`、`address` が文字列であり、`latitude` と `longitude` が有限な数であることを要求します。`createdAt` と `updatedAt` は要求しません。割引の要素は、暫定の `Discount` の各項目を要求します。`startsAt` と `endsAt` の項目が無い応答を `null` には置き換えません。省略と明示的な `null` を同じに扱うかは、書き込み入力の未決定のままです。
+店舗の要素は、`id`、`name`、`address` が文字列であり、`latitude` と `longitude` が有限な数であることを要求します。`createdAt` と `updatedAt` は要求しません。割引の要素は、`Discount` の必須キーを要求します。`startsAt` と `endsAt` の項目が無い応答を `null` には置き換えません。省略と明示的な `null` を同じに扱うかは、書き込み入力の未決定のままです。
 
 ### 検索が参照する項目
 
@@ -81,7 +80,7 @@ export interface Shop {
 - `filterShops` は、検索に加えて `hasCoordinates` を選べます。有効な座標は、有限数であり、緯度が -90 以上 90 以下、経度が -180 以上 180 以下です。境界値は有効です。`NaN` と `Infinity` は無効です。
 - 割引の項目は見ていません。
 
-現行の検索実装はクライアント側です。サーバー側の `q` は設計検討で採用しました。この改訂では、そのクエリをコードへ足していません。
+画面の検索はクライアント側です。Workers も店舗一覧の `q` を実装済みです。
 
 ### 販売期間の既存判定
 
@@ -117,7 +116,7 @@ export interface Shop {
 - `frontend/scripts/check-shop-search.ts`
 - `frontend/scripts/check-api-source.ts`
 
-レスポンスへ項目を足すだけなら、現行の画面は知っている 5 項目だけを読めます。`getShops()` の戻り値を配列以外にする場合は、この関数の利用者を合わせます。仮のクライアントは、通信の応答では `items` を読み、関数の戻り値では配列に戻しています。
+レスポンスへ項目を足すだけなら、現行の画面は知っている 5 項目だけを読めます。`getShops()` の戻り値を配列以外にする場合は、この関数の利用者を合わせます。一覧クライアントは、通信の応答では `items` を読み、関数の戻り値では配列に戻しています。
 
 ## 既に合意された方針
 
@@ -126,12 +125,12 @@ export interface Shop {
 - データ交換形式は JSON。通信の方式としては HTTP を使う。公開時の通信は HTTPS。詳細は [architecture.md](architecture.md)
 - API 設計には OpenAPI を使う。OpenAPI の定義ファイルは、この改訂ではリポジトリに追加しない。追加する時期は未決定
 - 採用した仕様で、TypeScript の型、Cloudflare Workers の API、Cloudflare D1 の列を揃える。FastAPI の試作はその仕様ではない
-- 共有する店舗と割引は、Workers の API を経由して D1 に保存する。ブラウザから D1 を直接更新しない。ローカルの Wrangler と `GET /__health` は [workers-local.md](workers-local.md) にある。これは店舗・割引 API ではなく、この文書の決定でもない。リモート D1、店舗・割引のエンドポイント、デプロイは未作成。構成の詳細は [architecture.md](architecture.md)
+- 共有する店舗と割引は、Workers の API を経由して D1 に保存する。ブラウザから D1 を直接更新しない。ローカルの Wrangler と `GET /__health` は [workers-local.md](workers-local.md) にある。これは店舗・割引 API ではなく、この文書の決定でもない。ローカルの参照 API は実装済み。リモート D1 と本番デプロイは未了。構成の詳細は [architecture.md](architecture.md)
 - D1 は SQLite 系である。PostgreSQL の専用の型や関数は使わない
 - 登録、更新、削除の認証と認可は [Issue #58](https://github.com/H-ampk/butterchickenCalai/issues/58) に残す。公開 GET の認証要否は、下の設計検討で採用した
 - インデックス、残っているチェック制約、migration ファイルの作成は [Issue #63](https://github.com/H-ampk/butterchickenCalai/issues/63) が行う。[database/README.md](../database/README.md) はこの改訂では変えていない
 - `endsAt` が `null` の割引は期限なしとする。販売終了後の割引は通常の一覧から外し、D1 の行は削除しない。比較の実装は [Issue #50](https://github.com/H-ampk/butterchickenCalai/issues/50)
-- 店舗を物理削除する場合に限り、その店舗を参照する割引も外部キーの `ON DELETE CASCADE` で削除する。D1 で外部キーを有効にする手順は #63 が書く。店舗を削除できる人は #58
+- 店舗を物理削除する場合に限り、その店舗を参照する割引も外部キーの `ON DELETE CASCADE` で削除する。外部キーの検証は #63 の初期 migration の方針に従う。店舗を削除できる人は #58
 - 読み取り API の実装 Issue #45 では、登録、更新、削除を作らない
 - API を変更するときは、フロントエンド、バックエンド、データベース、全体管理の関係担当者に共有する
 
@@ -144,7 +143,7 @@ export interface Shop {
 | リソース | 扱い |
 | --- | --- |
 | Shops | 設計検討で読み取りを採用する。現行の `Shop` を公開応答の基本項目にする |
-| Discounts | 設計検討で読み取りを採用する。コード上の暫定 `Discount` は、その型としては合意済みではない |
+| Discounts | 設計検討で読み取りを採用する。当時の暫定型そのものは合意対象外 |
 | Users | 一般利用者のアカウントは定義しない。開発対象外。店舗・割引の登録と更新の主体は #58 |
 | Posts | 定義しない。割引と投稿を同じリソースにするかは未決定 |
 | Hashtags | 定義しない。12月末の必須にするかは未決定。#63 の表は TS-01 のあと |
@@ -160,11 +159,11 @@ export interface Shop {
 
 ### 以前の採用候補から変えた点
 
-前回草案は [#77](https://github.com/H-ampk/butterchickenCalai/pull/77) です。直前の採用候補は、この PR の改訂前の節です。
+前回草案は [#77](https://github.com/H-ampk/butterchickenCalai/pull/77) です。直前の採用候補は、読み取り設計時の改訂前の節です。
 
 | 項目 | 直前の採用候補 | この節での扱い |
 | --- | --- | --- |
-| 読み取りパス | `/api/v1` の 5 本が候補 | 採用する。コード上の仮パスは変えない |
+| 読み取りパス | `/api/v1` の 5 本が候補 | 採用する。当時の仮パスは後続実装で置換済み |
 | サーバー検索 `q` | 初期実装では持たない | 店舗一覧の初期検索に含める |
 | 全ページ取得かサーバー検索か | 未選択 | 店舗名と住所はサーバー側の `q` で絞る |
 | `includeEnded` | 初期実装では持たない | 変えない。初期のクエリには含めない |
@@ -195,9 +194,7 @@ export interface Shop {
 | GET | `/api/v1/discounts/{discountId}` | 割引詳細 |
 | GET | `/api/v1/shops/{shopId}/discounts` | 店舗別割引一覧 |
 
-現行コードの仮パス `GET /shops` と `GET /discounts`、試作の `GET /discounts` と `POST /discounts` は、この 5 本ではありません。コード上の定数は、この改訂では変えません。
-
-POST、PATCH、PUT、DELETE のパスは決めません。登録、更新、削除の成功ステータスも決めません。書き込みの認証と認可は #58 です。
+試作の `GET /discounts` と `POST /discounts` は、この 5 本に含めません。読み取りの設計時には書き込みのパス・成功ステータスを決めず、認証・認可は #58 に残しました。
 
 JSON の項目名は camelCase です。D1 の列名は snake_case です。Workers が公開 JSON と列名を変換します。
 
@@ -384,13 +381,13 @@ SQLite の `datetime('now')` は `YYYY-MM-DD HH:MM:SS` であり、`T` と `Z` �
 
 テーブルは `shops` と `discounts` の 2 つです。主キーは `TEXT` です。API の `id` と同じ文字列を使います。API に SQLite の `rowid` は出しません。
 
-割引の `shop_id` は `shops.id` を参照する外部キーです。店舗を物理削除するときは `ON DELETE CASCADE` を使います。この連鎖削除は、既に合意された方針です。D1 で外部キーを有効にする手順は #63 が書きます。
+割引の `shop_id` は `shops.id` を参照する外部キーです。店舗を物理削除するときは `ON DELETE CASCADE` を使います。この連鎖削除は、既に合意された方針です。外部キーの検証は #63 の初期 migration の方針に従います。
 
 日時列は、上の形式の `TEXT` です。終了フラグ列は作りません。この読み取り契約では、商品名、定価、割引価格、在庫数、管理者承認を必須列にしません。商品情報としての在庫数を検討することは [Issue #63](https://github.com/H-ampk/butterchickenCalai/issues/63) と [Issue #87](https://github.com/H-ampk/butterchickenCalai/issues/87) に残し、取り置きに伴う在庫管理とは分けます。管理者承認の列は、承認方式が未決定のあいだ追加しません。
 
 検索列は `shops.name_search` と `shops.address_search` です。
 
-インデックスの具体は #63 が行います。前回草案にあった `discounts(shop_id)`、`discounts(ends_at)`、`discounts(shop_id, ends_at)` は、作成まで決めたものではありません。
+索引の具体化は #63 の担当です。前回草案にあった `discounts(shop_id)`、`discounts(ends_at)`、`discounts(shop_id, ends_at)` は、作成まで決めたものではありません。
 
 migration は Wrangler migrations を使います。ローカル専用の seed は、migration と分けます。この改訂では migration ファイルも seed も作りません。現行の [workers/wrangler.jsonc](../workers/wrangler.jsonc) は変えません。ローカルのバインディング名は `DB` です。これは [workers-local.md](workers-local.md) のローカル設定であり、本番の `database_id` はありません。本番公開はしません。
 
@@ -421,9 +418,213 @@ Issue 本文は、この改訂では書き換えていません。
 | #45 | この節のパスで一覧と詳細を読む。公開条件と検索はページングより前に適用する。0 件と取得失敗を区別する。登録、更新、削除は作らない |
 | #63 | `shops` と `discounts`、TEXT 主キー、外部キー、日時 TEXT、検索列を migration にする。Wrangler migrations を使い、ローカル seed とは分ける。インデックスを具体化する。終了フラグと、お気に入り、レビュー、取り置き、通知のテーブルは追加しない。商品名、価格、在庫数の列を検討することは、取り置き在庫とは別に残す。管理者承認の列は、承認方式が未決定のあいだ追加しない |
 
+## 書き込みAPIの技術的な採用候補（#42）
+
+**未実装・チーム確認前。** 公開 GET は引き続き認証不要。以下は [#58](https://github.com/H-ampk/butterchickenCalai/issues/58) が API を必要と判断した場合の案。ファイル投入のみなら [#49](https://github.com/H-ampk/butterchickenCalai/issues/49) は公開書き込み API を作らない。削除は別途合意した操作だけを有効にする。無認証の仮実装も置かない。
+
+### 操作と権限
+
+各行に共通の入力規則・エラー表と、後述のリソース別規則を適用する。Workers が認証後、操作ごとに権限と対象範囲を確認する。本文の ID だけで所有権を判断しない。
+
+| 操作 | 必要な権限 | 成功時の本文 |
+| --- | --- | --- |
+| `POST /api/v1/shops` | 店舗新規登録 | 201 店舗 |
+| `PATCH /api/v1/shops/{shopId}` | 対象店舗の編集 | 200 店舗 |
+| `DELETE /api/v1/shops/{shopId}` | 対象店舗と配下の全割引の削除 | 204 なし |
+| `POST /api/v1/discounts` | 指定店舗への割引登録 | 201 割引 |
+| `PATCH /api/v1/discounts/{discountId}` | 保存済みの所属店舗での対象割引の編集 | 200 割引 |
+| `DELETE /api/v1/discounts/{discountId}` | 同店舗での対象割引の削除 | 204 なし |
+
+#58 が管理者・店舗側の認証方式、操作別の付与先、店舗との紐付け、座標確定者、メール送信者の検証を決める。権限を確認できなければ書かない。一般利用者のログインは設けない。
+
+### 入出力と保存
+
+- クエリなし。POST と PATCH は UTF-8 の `application/json` オブジェクト。許可するキーは下表のみ。重複キー、未知の項目、`id`、`createdAt`、`updatedAt`、検索列などの指定を拒否する。暗黙の型変換はしない。
+- PATCH は部分更新。最低 1 項目を指定し、省略値は保持する。既存行に適用した結果全体を検証し、一部だけ保存しない。DELETE は本文なし（`{}` や `null` も不可）。成功時も JSON を返さない。物理削除案では店舗削除は既存の CASCADE、割引削除は対象 1 行のみ。販売終了では削除しない。履歴保持が必要なら #63 で論理削除と GET の除外条件を別途設計する。
+- 新規 ID は Workers が UUID v4 を生成。既存 ID と参照用の `shopId` は空白だけでない文字列を完全一致で扱い、UUID に限定しない。パスでは 1 セグメントとしてエンコードする。作成時に `created_at` と `updated_at` を同じ UTC 秒で設定し、更新時は後者だけを現在時刻にする。
+- 201 は `Location` に対応する詳細の相対パスを返す。201・200 は保存後の単体オブジェクトを UTF-8 JSON で返す。下の例のキーをすべて含める。公開 GET と同じ項目構成でも、開始前などは公開 GET が 404 になり得る。書き込み応答は `Cache-Control: no-store`。
+
+| 項目 → D1 | POST | PATCH・検証 |
+| --- | --- | --- |
+| 店舗 `name` → `name` | 必須 | 非 null 文字列、trim 後 1〜100 文字 |
+| `address` → `address` | 任意、省略は空文字 | 非 null 文字列、0〜300 文字。空文字で消去 |
+| `latitude`、`longitude` → 同名列 | 両方必須 | 変更時は両方指定。有限の数値で緯度 −90〜90、経度 −180〜180、両端含む。片方のみ・null は不可 |
+| 割引 `shopId` → `shop_id` | 必須、非 null、店舗の存在を確認 | 指定不可。店舗間の移動を防ぐ |
+| `subject`、`content` → 同名列 | 各省略は null、少なくとも一方に本文が必要 | 各 null で消去可。文字列は順に最大 120、2000 文字。結果の一方以上が trim 後に非空 |
+| `startsAt`、`endsAt` → `starts_at`、`ends_at` | 各任意、省略は null | 各 null で制限解除。両方あれば UTC で開始 < 終了 |
+
+表示文字列は trim 後の Unicode コードポイント数で測り、trim した値を保存する。上限は画面での可読性と長文入力を考慮した仮値。店舗名・住所と同時に `normalizeSearchText` で `name_search`・`address_search` を再生成する。店舗名の重複は許す。
+
+日時は実在する `YYYY-MM-DDTHH:mm:ssZ` または末尾の Z を `±HH:mm`（最大 ±14:00、分 00〜59）に置き換えた文字列。変換前に暦と時分秒を検証し、変換後も前述の「日時」の UTC 秒形式に収まることを確認する。日付だけ、タイムゾーンなし、小数秒は拒否する。表示は日本標準時（UTC+9）案。入力の補完には使わない。
+
+### 座標と公開の境界
+
+直接入力した確定座標を使う。住所だけの変更で座標を自動変換しない。[#84 の検証](geocoding-workers.md) では Geolonia の本番採用を保留している。候補値を公開用の列に書くと現行 GET に出るため、自動反映しない。未確定ならこの API への登録を保留する。別経路で下書きを保存する案では既存の両方 NULL を使えるが、公開型 Shop には変換できない。住所原文・候補・状態の保存先は #63、変換と確認手順は #84・#58 で決める。
+
+現行 GET に承認判定はない。即公開の可否が決まるまで本番の公開対象に投入しない。承認制なら #90・#63 で承認前データを分離するなど、公開を防ぐ仕組みが先に必要になる。
+
+### 競合と再送
+
+- PATCH・DELETE に強い ETag による `If-Match` を必須とする案。秒単位の更新日時だけでは同秒の更新を見逃す。#63 で版番号を追加し、版一致を条件に更新と版加算、または削除を原子的に行う。店舗の連鎖削除を保護するため配下の変更でも店舗版を進める。201・200 と認可済みの編集用取得でタグを返す。現行の公開 GET では取得できず、初回取得と競合後の再取得経路も別途必要。
+- POST にクライアント生成の `Idempotency-Key`（UUID v4）を必須とする案。主体・パス・キーに一意制約を置き、検証・正規化後の入力と成功結果を登録と一体で記録する。再認可後、同一入力なら元の 201 とヘッダー・本文を再送し、異なる入力なら 409。処理中は 409 で再試行を促す。別キーの同一商品判定はしない。記録先・保持期限は #63 と要調整。現行の 2 表では保証できない。
+
+### エラー
+
+[現行形式](../workers/src/readApi/errors.ts) を維持し、本文は `error.code` と固定の `error.message` のみ。内部例外・SQL・認証情報を含めない。失敗時は変更を部分適用しない。
+
+| HTTP | code | 適用条件 |
+| --- | --- | --- |
+| 400 | `invalid_request` | JSON・キー・型・範囲・期間・クエリ違反、DELETE の本文、POST のキー不足、条件ヘッダーの形式不正 |
+| 401 | `unauthorized` | 全操作で認証なし・無効・期限切れ。#58 の方式に対応する WWW-Authenticate を返す |
+| 403 | `forbidden` | 認証済みだが操作・対象の権限不足 |
+| 404 | `not_found` | 対象または割引登録先が存在しない。削除済みへの再削除も含む |
+| 405 | `method_not_allowed` | 未対応メソッド。Allow は有効な操作のみ |
+| 409 | `conflict` | POST のキー再利用衝突・処理中 |
+| 412 | `precondition_failed` | PATCH・DELETE の版不一致 |
+| 415 | `unsupported_media_type` | POST・PATCH の媒体型が非対応 |
+| 428 | `precondition_required` | PATCH・DELETE の If-Match なし |
+| 500 / 503 | `internal_error` / `service_unavailable` | 全操作で予期しない障害 / 一時的な D1 接続不能 |
+
+### 操作別の例
+
+各例は独立。正常例では認証・認可済みで、POST は新しいキー、PATCH・DELETE は最新のタグを送る。異常例は記載の条件だけを変更する。
+
+#### `POST /api/v1/shops`
+
+リクエスト
+
+```json
+{"name":"架空食堂","latitude":35,"longitude":135}
+```
+
+201、`Location: /api/v1/shops/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee`
+
+```json
+{"id":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","name":"架空食堂","latitude":35,"longitude":135,"address":""}
+```
+
+400 になる入力と応答
+
+```json
+{"name":"架空食堂","latitude":91,"longitude":135}
+```
+
+
+```json
+{"error":{"code":"invalid_request","message":"リクエストの内容が不正です。"}}
+```
+
+#### `PATCH /api/v1/shops/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee`
+
+リクエスト
+
+```json
+{"address":"架空市北町"}
+```
+
+200
+
+```json
+{"id":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","name":"架空食堂","latitude":35,"longitude":135,"address":"架空市北町"}
+```
+
+400 になる入力と応答
+
+```json
+{"longitude":136}
+```
+
+
+```json
+{"error":{"code":"invalid_request","message":"リクエストの内容が不正です。"}}
+```
+
+#### `DELETE /api/v1/shops/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee`
+
+リクエスト本文なし。成功は 204、本文なし。
+
+連鎖削除権限がない場合は 403。
+
+
+```json
+{"error":{"code":"forbidden","message":"この操作を行う権限がありません。"}}
+```
+
+#### `POST /api/v1/discounts`
+
+リクエスト
+
+```json
+{"shopId":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","subject":"夕方割引","startsAt":"2026-12-15T17:00:00+09:00"}
+```
+
+201、`Location: /api/v1/discounts/dddddddd-dddd-4ddd-8ddd-dddddddddddd`
+
+```json
+{"id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","shopId":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","subject":"夕方割引","startsAt":"2026-12-15T08:00:00Z","content":null,"endsAt":null}
+```
+
+400 になる入力と応答
+
+```json
+{"shopId":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","subject":"夕方割引","startsAt":"2026-12-15T17:00:00"}
+```
+
+
+```json
+{"error":{"code":"invalid_request","message":"リクエストの内容が不正です。"}}
+```
+
+#### `PATCH /api/v1/discounts/dddddddd-dddd-4ddd-8ddd-dddddddddddd`
+
+リクエスト
+
+```json
+{"startsAt":null}
+```
+
+200
+
+```json
+{"id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","shopId":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","subject":"夕方割引","startsAt":null,"content":null,"endsAt":null}
+```
+
+400 になる入力と応答
+
+```json
+{"subject":null,"content":null}
+```
+
+
+```json
+{"error":{"code":"invalid_request","message":"リクエストの内容が不正です。"}}
+```
+
+#### `DELETE /api/v1/discounts/dddddddd-dddd-4ddd-8ddd-dddddddddddd`
+
+リクエスト本文なし。成功は 204、本文なし。
+
+古いタグの場合は 412。
+
+
+```json
+{"error":{"code":"precondition_failed","message":"対象の版が一致しません。"}}
+```
+
+### Gmail との対応案
+
+件名 `SDGS` の既存構文は「学科長・企業側への確認事項」を参照。#85 が取得、#82 が許可した構文だけを解析する。HTTP とメールはそれぞれ認証・入力変換・再送判定を行い、#49 と #86・#87 から共通の権限判定、項目検証、検索列生成、パラメータをバインドした D1 保存処理を呼ぶ案。メール本文から任意 SQL は実行しない。
+
+| コマンド | 変換先と保留条件 |
+| --- | --- |
+| 店舗 | 店舗名 → `name`、緯度・経度 → 数値の `latitude`・`longitude`。住所は新規時に空文字、更新時は保持。店舗 ID がないため同名だけで上書きしない |
+| 商品 | 店舗ID → `shopId`。年月日と開始・終了時間 → `startsAt`・`endsAt`。入力の時間帯と日またぎが決まるまで推測しない。商品名 → `subject` は候補。定価・割引価格・在庫数の対応列はない。値を捨てたり本文へ押し込んだりせず、対応決定まで登録を保留する |
+
+#88 は Gmail メッセージ ID による重複排除と保存結果を一体で管理する。取得済みと登録成功を区別する。別メールの再送は一致キーと更新規則が決まるまで自動更新しない。#90 は保留・承認・却下・再処理の履歴、#89 は架空データで重複・不正公開・既存行の破壊がないことを確認する。
+
 ## 決定に含めなかった候補
 
-次は、以前の採用候補のうち、この設計検討の決定へ上げなかったものです。
+以下は読み取り設計時の判断履歴です。後続の migration で具体化した事項と今回の書き込み候補は上記を参照してください。
 
 - 書き込みのパス。`PATCH` と `PUT` の選択。割引登録の URL に店舗を含めるか。201、204、`Location`
 - 未知の JSON 項目を拒むか、無視するか
@@ -480,6 +681,8 @@ Issue 本文は、この改訂では書き換えていません。
 
 ### 入出力
 
+上の技術案を採用するか確認します。特に #58 による API と削除の要否、版の取得方法、再送キーの有効期間、表示用の日本標準時、住所省略時の空文字を確認します。
+
 - 書き込みのパス。`PATCH` と `PUT` のどちらを使うか。割引登録の URL に店舗を含めるか
 - 登録を 201 にするか。削除を 204 にするか。`Location` を付けるか
 - 未知の項目を拒むか、無視するか
@@ -494,16 +697,15 @@ Issue 本文は、この改訂では書き換えていません。
 ### 保存と関連 Issue
 
 - 識別子の生成方法。主キーが空でない `TEXT` であることは採用済み
-- 外部キーを D1 で有効にする手順と、どのインデックスを作るか。手順と索引は #63
-- 座標の両方 `NULL` を許すか。片方だけの `NULL` をチェック制約で禁じるか。追加の状態列を持つか。#63 と #84
+- #63 で追加索引、版管理、再送記録の要否を検討する
+- 座標の両方 `NULL` を使う保存経路と追加の状態列を持つか。#63 と #84
 - ジオコーディングのサービス。Geolonia は #84 の第一候補であり、採用確定ではない
 - 商品の再送を追加とみなすか更新とみなすか。一致キー。#88。決定前に更新処理を有効にしない
 - 処理済みメッセージ ID の保存先。#63 と #85、#88
 - 画像の保存先
 - お気に入りの対象を店舗と投稿のどちらに揃えるか。architecture.md と #19 は未調整
 - OpenAPI 定義ファイルの置き場所と、追加する時期
-- 仮パス `/shops` と `/discounts` を `/api/v1` へ差し替える作業。差し替えは #45 の実装時。この改訂では定数を変えない
-- migration ディレクトリのパス。方式は Wrangler migrations
+- #49 は #58 の判断後に実装範囲を決める。
 
 ### Gmail のコマンドとこの文書の関係
 
@@ -513,7 +715,7 @@ Issue 本文は、この改訂では書き換えていません。
 | --- | --- |
 | [#82](https://github.com/H-ampk/butterchickenCalai/issues/82) | 件名 `SDGS` の店舗コマンドと商品コマンドを解析する。D1 には書かない。住所構文が未決定のコマンドは確定しない。保存する日時の形式は `YYYY-MM-DDTHH:mm:ssZ`。入力タイムゾーンの解釈は未決定 |
 | [#85](https://github.com/H-ampk/butterchickenCalai/issues/85) | 新着の取得。解析と登録はしない。即公開か承認制かは未決定 |
-| [#84](https://github.com/H-ampk/butterchickenCalai/issues/84) | 住所から座標への変換を調査する。失敗した住所は公開しない、という作業範囲は、有効な座標が無い店舗を公開しない決定と合う。変換状態の列と、両方 `NULL` を許すかは #63 の未決定。この改訂ではジオコーダを採用済みにしない |
+| [#84](https://github.com/H-ampk/butterchickenCalai/issues/84) | 住所から座標への変換を調査する。失敗した住所は公開しない、という作業範囲は、有効な座標が無い店舗を公開しない決定と合う。両方 `NULL` は保存可能。変換状態の列は #63 の未決定。この改訂ではジオコーダを採用済みにしない |
 | [#86](https://github.com/H-ampk/butterchickenCalai/issues/86) | 店舗コマンドを D1 へ反映する経路。公開の登録 API には吸収しない。無許可の送信者は登録しない。座標が不正な店舗は公開しない |
 | [#87](https://github.com/H-ampk/butterchickenCalai/issues/87) | 商品コマンドを割引情報として保存したい、という作業範囲。価格、在庫、商品名は、この公開読み取りの必須列にしない。商品コマンドの在庫数は商品情報として維持する。販売終了後の除外は #50。行は削除しない |
 | [#88](https://github.com/H-ampk/butterchickenCalai/issues/88) | 二重登録の防止。再送を追加にするか更新にするかは未決定 |
@@ -548,4 +750,4 @@ Issue 本文は、この改訂では書き換えていません。
 
 フロントエンドが API の基底 URL を参照する環境変数は `VITE_API_BASE_URL` です。値の例は [frontend/.env.example](../frontend/.env.example) にあります。実際の `.env` は Git の管理対象外です。
 
-例の値は `http://localhost:8000` のままです。旧設計のローカル待受を想定しています。設計検討で採用したフロントエンド方針は、同一オリジンの相対パスです。これは API の応答契約ではありません。この改訂では、環境変数の例もコードも変えていません。
+例の値は `http://127.0.0.1:8787` です。例のコメントには旧仮パスが残っています。設計検討で採用したフロントエンド方針は、同一オリジンの相対パスです。これは API の応答契約ではありません。この改訂では、環境変数の例もコードも変えていません。
