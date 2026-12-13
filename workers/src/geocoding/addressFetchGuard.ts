@@ -7,6 +7,12 @@ type FetchOptions = {
 
 type HttpHandler = (fileURL: URL, options?: FetchOptions) => Promise<Response>
 
+const ADDRESS_FETCH_TIMEOUT_MS = 5_000
+const ADDRESS_CSV_HEADERS = new Set([
+  'blk_num,rsdt_num,rsdt_num2,lng,lat',
+  'prc_num1,prc_num2,prc_num3,lng,lat',
+])
+
 /**
  * Node 向けの公開入口だけが `requestHandlers` を出す。
  * Workers が読む入口には取得関数の差し替えが無い。
@@ -28,23 +34,28 @@ function invalidBody(expected: number, actual: number): Error {
   return new Error(`住所データが壊れています: 期待 ${expected} バイト、実際 ${actual} バイト`)
 }
 
-function byteLength(body: string): number {
-  return new TextEncoder().encode(body).length
-}
-
 async function rejectBadAddressResponse(response: Response, expectedLength: number | null): Promise<Response> {
   if (!response.ok) {
+    await response.body?.cancel()
     throw upstreamStatus(response.status)
   }
+  const bytes = await response.arrayBuffer()
+  const body = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
   if (expectedLength === null) {
-    return response
+    const parsed: unknown = JSON.parse(body)
+    if (!parsed || typeof parsed !== 'object' || !('data' in parsed) || !Array.isArray(parsed.data)) {
+      throw new Error('住所データの JSON に配列の data がありません')
+    }
+  } else {
+    if (bytes.byteLength !== expectedLength) {
+      throw invalidBody(expectedLength, bytes.byteLength)
+    }
+    const header = body.split(/\r?\n/, 2)[1]
+    if (!header || !ADDRESS_CSV_HEADERS.has(header)) {
+      throw new Error('住所データの CSV ヘッダーが不正です')
+    }
   }
-  const body = await response.text()
-  const actual = byteLength(body)
-  if (actual !== expectedLength) {
-    throw invalidBody(expectedLength, actual)
-  }
-  return new Response(body, { status: response.status, headers: response.headers })
+  return new Response(bytes, { status: response.status, headers: response.headers })
 }
 
 function rangeLength(init: RequestInit | undefined): number | null {
@@ -58,9 +69,11 @@ function rangeLength(init: RequestInit | undefined): number | null {
 }
 
 function isAddressRequest(input: RequestInfo | URL): boolean {
-  const endpoint = geolonia.config.japaneseAddressesApi
-  const url = input instanceof Request ? input.url : input.toString()
-  return url.startsWith(endpoint)
+  const endpoint = new URL(geolonia.config.japaneseAddressesApi)
+  const url = new URL(input instanceof Request ? input.url : input)
+  const base = endpoint.pathname.replace(/\/$/, '')
+  return url.origin === endpoint.origin &&
+    (url.pathname === `${base}.json` || url.pathname.startsWith(`${base}/`))
 }
 
 let depth = 0
@@ -69,11 +82,14 @@ let restore: (() => void) | null = null
 function install(): () => void {
   const originalFetch = globalThis.fetch
   const guardedFetch: typeof fetch = async (input, init) => {
-    const response = await originalFetch(input, init)
     if (!isAddressRequest(input)) {
-      return response
+      return originalFetch(input, init)
     }
-    return rejectBadAddressResponse(response, rangeLength(init))
+    const timeout = AbortSignal.timeout(ADDRESS_FETCH_TIMEOUT_MS)
+    const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : null)
+    const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout
+    const response = await originalFetch(input, { ...init, signal, redirect: 'manual' })
+    return rejectBadAddressResponse(response, rangeLength(init ?? (input instanceof Request ? input : undefined)))
   }
   globalThis.fetch = guardedFetch
 
