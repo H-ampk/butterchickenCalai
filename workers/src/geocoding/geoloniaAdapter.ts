@@ -50,10 +50,7 @@ function townName(result: NormalizeResult): string | null {
   return `${town.oaza_cho ?? ''}${town.chome ?? ''}${town.koaza ?? ''}`
 }
 
-/**
- * 3.1.3 は応答が成功したかを見ずに住所データをキャッシュする。
- * 取得のあいだだけ、設定した API への非2xxと長さの違う本文を失敗にする。
- */
+/** 上流の検証に、取得タイムアウトとキャッシュ前の形式検証を追加する。 */
 export async function normalizeWithGeolonia(input: string): Promise<NormalizedAddress> {
   return withGuardedAddressFetch(async () => toNormalizedAddress(await normalize(input)))
 }
