@@ -96,21 +96,21 @@ Cloudflare Workers と Cloudflare D1 は採用予定です。ローカルの配�
 詳細な手順は [docs/development-guide.md](docs/development-guide.md) の「ブランチ」に従ってください。
 
 - `main` は動作確認済みのコードを保持する。
-- `main` への直接 push は禁止する。共同開発ガイドは「原則として直接 push しない」と定めている。AI エージェントは、この原則を例外なく守る。
-- 作業は Issue 単位で行い、Issue ごとに作業ブランチを作る。
+- `main` への直接 push は禁止する。
+- すべての変更は作業ブランチで行い、Issue ごとに作業ブランチを作る。
 - ブランチ名の例は `feat/home-page`、`fix/login-error`、`docs/update-readme` である。
 - 既存の同名ブランチがある場合は、状態を確認し、既存の作業を上書きしない。
-- 変更の統合は Pull Request で行う。自動マージは禁止する。人間の明示的な指示がないマージはしない。
+- 変更後に必要なテストを実行し、Pull Request を作成する。
 
 ## 5. IssueとPRの運用
 
-Issue の作り方、`Closes #番号` と `Refs #番号` の使い分け、レビュー前の確認は [docs/development-guide.md](docs/development-guide.md) を正とします。Pull Request の記入欄は [.github/pull_request_template.md](.github/pull_request_template.md) を正とします。
+Issue の作り方、`Closes #番号` と `Refs #番号` の使い分け、PR 作成とマージ前の確認は [docs/development-guide.md](docs/development-guide.md) を正とします。Pull Request の記入欄は [.github/pull_request_template.md](.github/pull_request_template.md) を正とします。
 
 - マージ時に Issue を閉じる場合だけ `Closes #番号` を使う。閉じない場合は `Refs #番号` を使う。
 - 既存 Issue の本文、担当者、状態の変更と Close は、その Issue を処理する指示があるときだけ行う。
 - Issue テンプレートの対象領域には、Backend / FastAPI と Database / PostgreSQL が残っている。これは旧設計の名称です。採用予定は Cloudflare Workers と Cloudflare D1 であり、テンプレートの項目は移行が終わった証拠には使いません。
-- 原則として担当者以外がレビューする。高リスクの変更では、担当者以外のレビューと関連テストを原則必須とする。基準は [REVIEW.md](REVIEW.md) です。
-- Pull Request の自動マージは禁止する。AI のレビューコメントや CI の成功は、人間の承認を置き換えません。人間の明示的な指示がないマージはしません。
+- レビュー依頼とレビュー承認は不要とする。高リスクの変更では、関連テストを原則必須とする。確認基準は [REVIEW.md](REVIEW.md) です。
+- 必須 CI が成功し、マージ前の確認を終えたらマージ可能となる。AI エージェントは、人間が対象 PR のマージを明示的に指示した場合に限りマージする。自動マージは禁止する。
 - `main` 向けの Pull Request では、Frontend CI の成功を確認する。CI の成功は、型チェックと Vite のビルドが通ったことであり、全機能の動作保証ではない。
 - 画面変更がない Pull Request に、スクリーンショットや E2E テストは不要です。
 
@@ -195,7 +195,7 @@ Frontend CI の定義は [.github/workflows/frontend-ci.yml](.github/workflows/f
 - セキュリティ上の問題を、軽微に見せて隠さない。
 - ユーザーの明示的な指示なしに、本番環境を変更しない。Cloudflare へのデプロイ、GitHub Rulesets、Secrets の変更も、対象と操作を明示されていない限り行わない。
 - アプリケーションコード、lockfile、GitHub Actions を、ドキュメント作業のついでに変更しない。
-- CodeRabbit の設定は [.coderabbit.yaml](.coderabbit.yaml) を正とする。指示されていない設定追加、自動承認、自動マージの有効化は禁止する。レビュー基準の正本は [REVIEW.md](REVIEW.md) である。CodeRabbit は Frontend CI の代わりにしない。
+- [.coderabbit.yaml](.coderabbit.yaml) で CodeRabbit の自動レビューを無効にする。指示されていない設定追加、自動承認、自動マージの有効化は禁止する。レビュー基準の正本は [REVIEW.md](REVIEW.md) である。CodeRabbit は Frontend CI の代わりにしない。
 - 既存 Issue を、指示なく削除、改変、Close しない。
 - 未実装の Workers、D1、IndexedDB、Leaflet、管理者・店舗側の認証、デプロイを、実装済みとして文書やコードコメントに書かない。廃止した6機能を、未実装の予定機能として書かない。提案や実装もしない。
 

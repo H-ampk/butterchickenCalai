@@ -5,7 +5,7 @@ alwaysApply: false
 
 # Pull Request の作業
 
-記入欄の正本は `.github/pull_request_template.md`、レビュー判断の正本は `REVIEW.md` である。
+記入欄の正本は `.github/pull_request_template.md`、変更の確認基準の正本は `REVIEW.md` である。
 
 - 関連 Issue は、閉じるとき `Closes #番号`、閉じないとき `Refs #番号` と書く。該当がなければその旨を書く。
 - テンプレートに沿って書く。リスク分類は低、中、高のいずれか一つを選ぶ。
@@ -13,6 +13,6 @@ alwaysApply: false
 - セキュリティ、認証、DB、API、既存機能への影響を書く。
 - ロールバック方法を書く。
 - Critical と High の未解決指摘がないか確認する。誤検知の判断は人間が行い、理由を残す。
-- 最終判断は人間が行う。CodeRabbit の承認だけでマージしない。Frontend CI を無効化しない。
+- 高リスクの変更では、関連テストを原則必須とする。Frontend CI を無効化しない。
 
-Pull Request の自動マージは禁止する。通常のマージは、人間が対象の PR を明示的に指示した場合に限る。AI のレビューや CI の成功だけではマージしない。`.coderabbit.yaml` はマージを強制しない。制限の強制は GitHub Rulesets などの別手段で行う。
+必要なテストを実行してから Pull Request を作成する。レビュー依頼とレビュー承認は不要とする。必須 CI が成功し、マージ前の確認を終えたらマージできる。自動マージは禁止する。AI エージェントは、人間が対象 PR のマージを明示的に指示した場合に限りマージする。

@@ -185,12 +185,12 @@ Vite のビルド結果をローカルの Workers から開く手順、ローカ
 ## Git運用
 
 1. `main` は動作確認済みのコードを保持する。
-2. 原則として `main` に直接 push しない。
+2. `main` への直接 push は禁止する。
 3. 作業は Issue 単位で管理する。
-4. Issue ごとに作業ブランチを作る。
-5. 変更は Pull Request で統合する。
-6. 原則として担当者以外がレビューする。
-7. マージ前に必要なテストを実行する。`main` 向けの Pull Request では、Frontend CI（TypeScript の型チェックと Vite のビルド）の成功を確認する。CI の成功は全機能の動作保証ではない。
+4. すべての変更は作業ブランチで行い、Issue ごとに作業ブランチを作る。
+5. 変更後に必要なテストを実行し、Pull Request を作成する。
+6. レビュー依頼とレビュー承認は不要とする。
+7. 必須 CI が成功し、[共同開発ガイド](docs/development-guide.md) の確認を終えたらマージできる。AI エージェントがマージするには、人間による対象 PR の明示的な指示が必要となる。本番デプロイには対象と操作を明示した許可が必要となる。
 8. Issue は [機能追加・改善](.github/ISSUE_TEMPLATE/feature_request.md) または [バグ報告](.github/ISSUE_TEMPLATE/bug_report.md) のテンプレートを使う。当てはまらない作業は空白の Issue で作成する。
 9. Pull Request は [テンプレート](.github/pull_request_template.md) に沿って書く。
 
