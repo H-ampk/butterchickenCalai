@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import { createServer, type Server } from 'node:http'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { config } from '@geolonia/normalize-japanese-addresses'
+import { unstable_dev } from 'wrangler'
 import { withGuardedAddressFetch } from '../src/geocoding/addressFetchGuard.ts'
 import { geocodeAddress } from '../src/geocoding/geocodeAddress.ts'
 import { normalizeWithGeolonia } from '../src/geocoding/geoloniaAdapter.ts'
+import type { ReviewCoordinateRecord } from '../src/geocoding/reviewData.ts'
+import type { GeocodeAssessment } from '../src/geocoding/types.ts'
 
 /**
  * 3.1.3 は非2xxや壊れた本文を住所データとしてキャッシュし得る。
@@ -22,7 +26,7 @@ const RESIDENTIAL_CSV = [
   '',
 ].join('\n')
 
-type Scripted = { status: number; body: string }
+type Scripted = { status: number; body: string; beforeSend?: () => Promise<void> }
 
 const queues = new Map<string, Scripted[]>()
 
@@ -93,16 +97,17 @@ function take(path: string): Scripted {
 }
 
 async function listen(): Promise<Server> {
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     const path = decodeURIComponent((request.url ?? '/').split('?')[0]).replace(/^\/+/, '/')
     let scripted: Scripted
     try {
       scripted = take(path)
     } catch (error) {
-    response.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
-    response.end(error instanceof Error ? error.message : 'missing')
+      response.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
+      response.end(error instanceof Error ? error.message : 'missing')
       return
     }
+    await scripted.beforeSend?.()
     response.writeHead(scripted.status, { 'content-type': 'application/json; charset=utf-8' })
     response.end(scripted.body)
   })
@@ -251,6 +256,115 @@ test('非2xxと不正な本文を住所データとしてキャッシュしな�
     const other = await fetch(`http://127.0.0.1:${sideAddress.port}/health`)
     assert.equal(other.status, 200)
     assert.equal(await other.text(), 'ok')
+    const similarPath = await fetch(`http://127.0.0.1:${sideAddress.port}/api/japan`)
+    assert.equal(similarPath.status, 503)
   })
   assert.equal(globalThis.fetch, originalFetch)
+})
+
+function gate() {
+  let open!: () => void
+  const promise = new Promise<void>((resolve) => { open = resolve })
+  return { promise, open }
+}
+
+test('workerd で同時リクエストと住所データの障害復旧を確認する', { timeout: 90_000 }, async (t) => {
+  queues.clear()
+  const waiting = gate()
+  const release = gate()
+  t.after(release.open)
+  enqueue('/.json', [{ status: 200, body: JA }])
+  for (const ward of ['中区', '東区', '西区']) {
+    enqueue(`/広島県/広島市${ward}.json`, [{ status: 200, body: TOWN }])
+  }
+  enqueue('/広島県/広島市南区.json', [
+    { status: 200, body: '{}' },
+    { status: 200, body: TOWN },
+  ])
+  const csv = { status: 206, body: RESIDENTIAL_CSV }
+  enqueue('/広島県/広島市中区-住居表示.txt', [{
+    status: 503,
+    body: '',
+    async beforeSend() {
+      waiting.open()
+      await release.promise
+    },
+  }, csv])
+  enqueue('/広島県/広島市東区-住居表示.txt', [csv])
+  enqueue('/広島県/広島市南区-住居表示.txt', [
+    { status: 206, body: 'broken' },
+    { status: 206, body: 'x'.repeat(Buffer.byteLength(RESIDENTIAL_CSV)) },
+    csv,
+  ])
+  const timedOut = gate()
+  t.after(timedOut.open)
+  enqueue('/広島県/広島市西区-住居表示.txt', [{
+    ...csv,
+    beforeSend: () => timedOut.promise,
+  }, csv])
+
+  const originalEndpoint = config.japaneseAddressesApi
+  const server = await listen()
+  const fixtureUrl = config.japaneseAddressesApi
+  config.japaneseAddressesApi = originalEndpoint
+  t.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  const worker = await unstable_dev(fileURLToPath(new URL('./geocoding-probe.ts', import.meta.url)), {
+    config: fileURLToPath(new URL('../wrangler.geocoding-test.jsonc', import.meta.url)),
+    ip: '127.0.0.1',
+    port: 0,
+    local: true,
+    vars: { ADDRESS_DATA_URL: fixtureUrl },
+    experimental: { disableDevRegistry: true, disableExperimentalWarning: true },
+  })
+  t.after(() => worker.stop())
+
+  async function probe(path: string) {
+    const response = await worker.fetch(path)
+    assert.equal(response.status, 200, await response.clone().text())
+    return await response.json() as {
+      assessment: GeocodeAssessment
+      overlapping: boolean
+      review: ReviewCoordinateRecord | null
+    }
+  }
+
+  async function assess(path: string) {
+    return (await probe(path)).assessment
+  }
+
+  assert.equal((await worker.fetch('/health')).status, 404)
+  const first = assess('/retry')
+  try {
+    await Promise.race([waiting.promise, first.then(() => assert.fail('503 の待機前に変換が終了しました'))])
+    const concurrent = await probe('/concurrent')
+    assert.equal(concurrent.overlapping, true)
+    assert.deepEqual(concurrent.assessment.acceptedPoint, { latitude: LAT, longitude: LNG })
+    assert.deepEqual((await assess('/retry')).acceptedPoint, { latitude: LAT, longitude: LNG })
+    assert.equal((await assess('/malformed')).status, 'service_error')
+    assert.equal((await assess('/malformed')).status, 'service_error')
+    assert.equal((await assess('/malformed')).status, 'service_error')
+    assert.equal((await assess('/malformed')).status, 'accepted_candidate')
+  } finally {
+    release.open()
+  }
+  const failed = await first
+  assert.equal(failed.status, 'service_error')
+  assert.equal(failed.acceptedPoint, null)
+  assert.deepEqual(failed.failure, { kind: 'upstream', retryable: true })
+  assert.deepEqual((await assess('/retry')).acceptedPoint, { latitude: LAT, longitude: LNG })
+
+  const timeout = await assess('/timeout')
+  timedOut.open()
+  assert.equal(timeout.status, 'service_error')
+  assert.equal(timeout.acceptedPoint, null)
+  assert.deepEqual(timeout.failure, { kind: 'timeout', retryable: true })
+  assert.equal((await assess('/timeout')).status, 'accepted_candidate')
+  const review = await probe('/review')
+  assert.equal(review.assessment.status, 'needs_review')
+  assert.equal(review.assessment.acceptedPoint, null)
+  assert.equal(review.review?.acceptedCandidate, null)
+  assert.ok(review.review?.referencePoint)
 })
