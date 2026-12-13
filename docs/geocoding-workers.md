@@ -4,25 +4,42 @@
 
 ## 既存実装と今回の検証
 
-[PR #100](https://github.com/H-ampk/butterchickenCalai/pull/100) の正規化・座標判定・障害分類、[PR #102](https://github.com/H-ampk/butterchickenCalai/pull/102) の手動確認データ、[PR #103](https://github.com/H-ampk/butterchickenCalai/pull/103) の取得ガードを使用した。現行の固定版は `@geolonia/normalize-japanese-addresses@3.1.3`。住所と座標の両方がレベル 8 で、住所の構成要素が整合し、未解決の文字列がなく、座標が有効範囲内であれば `accepted_candidate` になる。町字代表点や未解決部分が残る結果は確認に回す。通信・解析の例外は `service_error` とし、候補座標を返さない。
+[PR #100](https://github.com/H-ampk/butterchickenCalai/pull/100) の正規化・座標判定・障害分類、[PR #102](https://github.com/H-ampk/butterchickenCalai/pull/102) の手動確認データ、[PR #103](https://github.com/H-ampk/butterchickenCalai/pull/103) の取得ガード、[PR #105](https://github.com/H-ampk/butterchickenCalai/pull/105) のローカル検証を引き継いだ。固定版を `@geolonia/normalize-japanese-addresses@3.2.0` に更新した。住所と座標の両方がレベル 8 で、住所の構成要素が整合し、未解決の文字列がなく、座標が有効範囲内であれば `accepted_candidate` になる。町字代表点や未解決部分が残る結果は確認に回す。通信・解析の例外は `service_error` とし、候補座標を返さない。
 
 | 検証 | 結果 |
 | --- | --- |
-| ローカルの workerd と HTTP フィクスチャ | 同じ住所と別の住所の変換を、先行する 503 応答の待機中に実行。先行リクエストは `service_error`、並行実行と復旧後は候補座標を返した |
-| 不正な本文とタイムアウト | JSON の `data` 欠落、CSV のバイト数不一致、同じ長さの不正な CSV ヘッダー、5 秒の取得タイムアウトを検出。次の呼び出しで正常データを再取得した。正常な町字代表点は `needs_review` となり、手動確認データに参考点を残した |
-| ローカルの workerd と公開住所データ v2 | 2026-12-14 JST、固定の公開住所で各 1 回実行。広島市役所の住所はレベル 8 の `accepted_candidate`、東京都庁の住所はレベル 3 の `needs_review` で確定用の候補座標は空だった。実ネットワークの疎通と 2 件の挙動を確認した |
-| Wrangler 4.157.0 の dry-run | 現行入口は 28.50 KiB（gzip 6.91 KiB）。住所変換と手動確認データを含む検証専用入口は 104.93 KiB（gzip 29.01 KiB） |
+| ローカルの workerd と HTTP フィクスチャ | 503 を待つ間に同一 isolate で同じ住所と別の住所の変換が成功。503 が試行上限まで続いた変換は `service_error` になり、同じ住所を次回実行すると復旧。429 は同一呼び出しの再試行で復旧し、404 は 1 回で失敗 |
+| 不正な本文とタイムアウト | 不正な JSON、`data` 欠落、ヘッダーが正しい短い CSV、同じ長さの不正な CSV ヘッダー、5 秒の取得タイムアウトから回復。町字代表点は `needs_review` になり、確認データに参考点を残した |
+| ローカルの workerd と公開住所データ v2 | 3.2.0 で広島市役所の固定の公開住所を再検証。前回の 3.1.3 と同じレベル 8 の候補を取得。東京都庁の公開住所は前回の 3.1.3 でレベル 3 の `needs_review` を確認 |
+| Wrangler 4.157.0 の dry-run | 通常バンドルは 28.50 KiB（gzip 6.91 KiB）。Geolonia と手動確認データを含む検証バンドルは 107.91 KiB（gzip 29.79 KiB）。前回の検証バンドルは 104.93 KiB |
 
-取得ガードは設定先のオリジンとパスを照合し、Workers の fetch ではリダイレクトを追従せず非 2xx として扱う。5 秒は Workers の **各取得** に適用する検証上の値。変換全体の上限や本番の運用値は未決定。JSON の配列の中身や、正しいヘッダー・長さを持つ CSV の各行までは検証していない。座標の範囲と認識レベルの確認は、既存の座標判定が担当する。
+## 3.2.0 の差分と取得ガード
 
-3.1.3 の Workers 用エントリーは取得関数の注入を公開していない。正規化中は isolate 内の `globalThis.fetch` を共有のラッパーで包み、最後の呼び出しが終了した時点で復元する。検証は取得先を固定した同一 isolate 内での重なりを対象とした。実行中に設定先を変更する用途や、同じ取得先を使う他の機能との共存は未検証。ライブラリのキャッシュはリクエストをまたぎ、コールドミスで進行中の取得を共有しない。並行したコールドミス時の重複通信、データ更新時のキャッシュ滞留、多数の市区町村を処理した際のメモリ増加を本番接続前に評価する。
+- `normalize()`、`NormalizeResult`、`config.japaneseAddressesApi` と既定の住所データ v2 の URL は維持されている。3.2.0 は取得失敗を例外にし、同じ名称の丁目の照合も修正した。上流の最低 Node.js バージョンは 18 から 22 に上がった。検証は Node.js 24.12.0 と Wrangler 同梱の workerd で実施した。[3.2.0 リリースノート](https://github.com/geolonia/normalize-japanese-addresses/releases/tag/v3.2.0)
+- ロックファイルの `japanese-numeral` は 1.1.0 から ReDoS 修正済みの 1.1.1 に更新。Geolonia 専用の `undici@6.29.1` は削除された。3.2.0 が範囲下限を引き上げた `lru-cache` と `papaparse` は、既にロックされていた 11.5.3 と 5.7.1 を維持する。`japanese-addresses-v2` の npm 依存は 0.0.5 のまま。
+- HTTP ステータスと Range のバイト長チェックを上流に委ね、独自の HTTP 例外生成、Range ヘッダーの解析と長さ比較、Node 向けの `requestHandlers.http` 差し替えを削除した。障害分類は上流の `(HTTP 503)` などの形式と、タイムアウトを保持する `Error.cause` に対応した。
+- Workers 用エントリーに公開の fetch 注入口がないため、`globalThis.fetch` の一時差し替えを維持した。上流の非公開 API や変換全体をタイマーと競合させる方法では、各通信の中断とキャッシュ前の形式検証を合わせて維持できない。ガードは設定したオリジンとパスに限定し、各取得を 5 秒で中断する。リダイレクトは追従せず、非 2xx の本文を破棄し、成功した本文の UTF-8、JSON の `data` 配列、CSV ヘッダーを検証する。JSON 配列や CSV 各行の内容検証は範囲外。
+- 差し替えは最後の正規化呼び出しの終了時に復元する。検証は取得先を固定した同一 isolate が対象。実行中の取得先変更や同一配信先を使う他の機能との共存は未検証。キャッシュはリクエストをまたぎ、同時のコールドミスで取得を共有しない。重複通信、更新時のキャッシュ滞留、キャッシュによるメモリ増加は本番接続前に評価する。
+
+## 再試行と待ち時間
+
+3.1.3 と従来ガードでは、失敗したリソースを 1 回で打ち切り、次の変換呼び出しで再取得した。3.2.0 は一過性の障害に初回を含め最大 3 回試行する。以下の回数は変換全体ではなく、障害を発生させた 1 リソースへのサブリクエスト数。
+
+| 条件 | 3.1.3 と従来ガード | 3.2.0 のローカル検証 |
+| --- | --- | --- |
+| 503 または 429 が継続 | 1 回、バックオフなし | 3 回。Node の 503 は約 115 / 209 ms、429 は約 103 / 210 ms の試行間隔 |
+| 429 の次に正常応答 | 次回の呼び出しで再取得 | workerd で同じ呼び出し中に 2 回で復旧 |
+| 404 | 1 回 | 1 回。次回の呼び出しで正常応答を再取得 |
+| 不正 JSON、短い CSV | 1 回 | Node でそれぞれ 3 回。試行間隔は約 100 / 200 ms |
+| 各試行がタイムアウト | 1 回、約 5 秒 | workerd で 3 回、変換全体の応答は約 15.4 秒。次回の呼び出しで復旧 |
+
+概算では、1 リソースが 3 回タイムアウトすると 5 秒 × 3 回と 100 / 200 ms の待機がかかる。複数リソースを順に取得する変換全体の上限は別途必要。これらはローカルの観測値で、Cloudflare 上の CPU 時間や本番の待ち時間・費用の見積もりには使っていない。
 
 ## ライセンスと提供条件
 
 - Issue #84 が挙げる [Community Geocoder](https://github.com/geolonia/community-geocoder#ライセンス利用規約) は別の API。提供元はソースを MIT とし、取得した座標の利用方法を制限していない。市区町村や都道府県までしか認識できないときも代表点を返す。この API は今回呼び出していない。
 - 検証対象の [住所正規化ライブラリ](https://github.com/geolonia/normalize-japanese-addresses/blob/master/LICENSE.txt) と [住所データ v2 の生成スクリプト](https://github.com/geolonia/japanese-addresses-v2#ライセンス) は MIT。コードを再配布する場合は著作権表示と許諾文を同梱する。住所データ v2 自体は [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.ja)。データやその加工物を公開・再配布する場合は、Geolonia の出典、元データへのリンク、CC BY 4.0 へのリンク、加工の有無を表示する。出典の表記案は「デジタル庁『アドレス・ベース・レジストリ』をもとに株式会社 Geolonia が作成した『Geolonia 住所データ v2』（CC BY 4.0）」。自前配信時には使用するデータ版と元データの条件も確認する。[元データ一覧](https://github.com/geolonia/japanese-addresses-v2/blob/main/DATA.md)
 - [住所データ v2 の公開 API](https://github.com/geolonia/japanese-addresses-v2#api) は、提供元の案内では無料・利用制限なしで公開されている。公開停止・変更の可能性が明記されており、商用稼働には自前ホスティングを推奨している。SLA、停止予告、継続的な大量処理の許容範囲、有償ホスティングの価格は確認できていない。ライブラリは都道府県・市区町村別のデータと必要に応じた Range 付きファイルを取得する。自前配信を選ぶ場合は、同じ版の JSON と CSV を一緒に切り替え、Range 応答と復旧手順を検証する。
-- [上流 v3.2.0](https://github.com/geolonia/normalize-japanese-addresses/releases/tag/v3.2.0) は公開済み。取得失敗の例外化、一過性障害の最大 3 回の試行、Range エラーの改善、住所照合の修正を含む。固定版のロックファイルには上流が修正対象とした `japanese-numeral@1.1.0` が残り、Workers 用配布物にも数値変換がバンドルされている。**任意入力につなぐ前に修正版への更新と再検証が必要。** v3.2.0 で今回のガードをどこまで減らせるか、再試行回数と待ち時間が許容範囲かは未検証。
 
 ## Workers の容量と運用コスト
 
@@ -62,4 +79,16 @@ npx wrangler deploy --dry-run --config wrangler.geocoding-test.jsonc
 | API 利用制限と運用費 | 公開条件、プラットフォーム上限、費用要因を記録。提供元との条件確認と実運用の費用見積もりは未完了 |
 | 採用可否と代替 | 本番採用を保留。代替の選定は未決定 |
 
-本番採用の判断には、修正版での再検証、対象地域の住居表示・地番・曖昧な住所の精度確認、負荷と費用の計測、停止時の保留・手動入力への切替手順が必要。座標を誰が確認・修正するかは [#58](https://github.com/H-ampk/butterchickenCalai/issues/58)、書き込み API の契約は [#42](https://github.com/H-ampk/butterchickenCalai/issues/42)、住所原文や変換状態の保存方法は [#63](https://github.com/H-ampk/butterchickenCalai/issues/63) に残す。メールの住所形式と確認画面の要否も未決定。#84 と #101 は継続する。
+本番採用の判断には、対象地域の住居表示・地番・曖昧な住所の精度確認、負荷と費用の計測、停止時の保留・手動入力への切替手順が必要。座標を誰が確認・修正するかは [#58](https://github.com/H-ampk/butterchickenCalai/issues/58)、書き込み API の契約は [#42](https://github.com/H-ampk/butterchickenCalai/issues/42)、住所原文や変換状態の保存方法は [#63](https://github.com/H-ampk/butterchickenCalai/issues/63) に残す。メールの住所形式と確認画面の要否も未決定。#84 は継続する。
+
+## Issue #101 の判定
+
+| 完了条件 | 検証結果 |
+| --- | --- |
+| 非 2xx を正常データとしてキャッシュしない | 503、429、404 の応答後も、同じ住所で正常データを取得できた |
+| 503 復旧後に正常な住所変換が可能 | workerd で CSV の 503 が試行上限に達した後、次の変換の候補座標が期待値と一致した |
+| 通信障害を座標精度不足と区別 | 障害とタイムアウトは `service_error`。町字代表点は `needs_review` で参考点のみ |
+| テスト・型チェック | Workers の `npm test` と `npm run check` が成功 |
+| 対応方式と運用リスク | 上流に委ねた処理、一時差し替えが残る理由、再試行の実測と未検証の項目を本書に記録 |
+
+変更ブランチで完了条件を満たした。#101 は変更が `main` に反映された後にクローズ可能。#84 の本番採用判断は保留する。

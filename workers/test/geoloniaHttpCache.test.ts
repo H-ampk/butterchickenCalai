@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer, type Server } from 'node:http'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { config } from '@geolonia/normalize-japanese-addresses'
 import { unstable_dev } from 'wrangler'
@@ -11,7 +11,7 @@ import type { ReviewCoordinateRecord } from '../src/geocoding/reviewData.ts'
 import type { GeocodeAssessment } from '../src/geocoding/types.ts'
 
 /**
- * 3.1.3 は非2xxや壊れた本文を住所データとしてキャッシュし得る。
+ * 非2xxや壊れた本文をキャッシュせず、試行上限に達したあとも復旧できることを確認する。
  * 公開APIには接続せず、このプロセス内のHTTP応答だけで確認する。
  * ライブラリのキャッシュはプロセス内で残るため、市区町村ごとに一度だけ使う。
  */
@@ -29,6 +29,7 @@ const RESIDENTIAL_CSV = [
 type Scripted = { status: number; body: string; beforeSend?: () => Promise<void> }
 
 const queues = new Map<string, Scripted[]>()
+const requestTimes = new Map<string, number[]>()
 
 function city(name: string, code: number) {
   return {
@@ -99,6 +100,9 @@ function take(path: string): Scripted {
 async function listen(): Promise<Server> {
   const server = createServer(async (request, response) => {
     const path = decodeURIComponent((request.url ?? '/').split('?')[0]).replace(/^\/+/, '/')
+    const times = requestTimes.get(path) ?? []
+    times.push(performance.now())
+    requestTimes.set(path, times)
     let scripted: Scripted
     try {
       scripted = take(path)
@@ -126,17 +130,29 @@ function address(ward: string): string {
   return `広島県広島市${ward}国泰寺町一丁目6-34`
 }
 
+function failedAttempts(status: number, body: string): Scripted[] {
+  return Array.from({ length: 3 }, () => ({ status, body }))
+}
+
+function assertAttempts(t: TestContext, path: string, count: number) {
+  const times = requestTimes.get(path) ?? []
+  assert.equal(times.length, count)
+  const gaps = times.slice(1).map((time, index) => Math.round(time - times[index]))
+  t.diagnostic(`${path}: ${count} 回、試行間隔 ${gaps.join(' / ') || 'なし'} ms`)
+  return gaps
+}
+
 test('非2xxと不正な本文を住所データとしてキャッシュしない', async (t) => {
   enqueue('/.json', [{ status: 200, body: JA }])
   enqueue('/広島県/広島市中区.json', [
-    { status: 503, body: EMPTY_API },
+    ...failedAttempts(503, EMPTY_API),
     { status: 200, body: TOWN },
   ])
   enqueue('/広島県/広島市中区-住居表示.txt', [
     { status: 200, body: RESIDENTIAL_CSV },
   ])
   enqueue('/広島県/広島市東区.json', [
-    { status: 429, body: EMPTY_API },
+    ...failedAttempts(429, EMPTY_API),
     { status: 200, body: TOWN },
   ])
   enqueue('/広島県/広島市東区-住居表示.txt', [
@@ -159,18 +175,18 @@ test('非2xxと不正な本文を住所データとしてキャッシュしな�
     { status: 200, body: TOWN },
   ])
   enqueue('/広島県/広島市佐伯区-住居表示.txt', [
-    { status: 200, body: 'not a csv' },
+    ...failedAttempts(200, RESIDENTIAL_CSV.slice(0, -5)),
     { status: 200, body: RESIDENTIAL_CSV },
   ])
   enqueue('/広島県/広島市安佐北区.json', [
-    { status: 503, body: '' },
+    ...failedAttempts(503, ''),
     { status: 200, body: TOWN },
   ])
   enqueue('/広島県/広島市安佐北区-住居表示.txt', [
     { status: 200, body: RESIDENTIAL_CSV },
   ])
   enqueue('/広島県/広島市安芸区.json', [
-    { status: 200, body: '{' },
+    ...failedAttempts(200, '{'),
     { status: 200, body: TOWN },
   ])
   enqueue('/広島県/広島市安芸区-住居表示.txt', [
@@ -183,6 +199,8 @@ test('非2xxと不正な本文を住所データとしてキャッシュしな�
   }))
 
   const recovered = await geocodeAddress(address('中区'), normalizeWithGeolonia)
+  const backoff = assertAttempts(t, '/広島県/広島市中区.json', 3)
+  assert.ok(backoff[0] >= 90 && backoff[1] >= 180)
   const after503 = await geocodeAddress(address('中区'), normalizeWithGeolonia)
   assert.equal(recovered.status, 'service_error', '503の空JSONは住所として確定しない')
   assert.equal(recovered.failure?.kind, 'upstream')
@@ -193,12 +211,14 @@ test('非2xxと不正な本文を住所データとしてキャッシュしな�
   assert.deepEqual(after503.acceptedPoint, { latitude: LAT, longitude: LNG })
 
   const limited = await geocodeAddress(address('東区'), normalizeWithGeolonia)
+  assertAttempts(t, '/広島県/広島市東区.json', 3)
   const after429 = await geocodeAddress(address('東区'), normalizeWithGeolonia)
   assert.equal(limited.status, 'service_error')
   assert.equal(limited.failure?.retryable, true)
   assert.equal(after429.status, 'accepted_candidate')
 
   const missing = await geocodeAddress(address('南区'), normalizeWithGeolonia)
+  assertAttempts(t, '/広島県/広島市南区.json', 1)
   const after404 = await geocodeAddress(address('南区'), normalizeWithGeolonia)
   assert.equal(missing.status, 'service_error')
   assert.equal(missing.failure?.retryable, false)
@@ -215,6 +235,7 @@ test('非2xxと不正な本文を住所データとしてキャッシュしな�
   assert.equal(afterOffline.status, 'accepted_candidate')
 
   const broken = await geocodeAddress(address('佐伯区'), normalizeWithGeolonia)
+  assertAttempts(t, '/広島県/広島市佐伯区-住居表示.txt', 3)
   const afterBroken = await geocodeAddress(address('佐伯区'), normalizeWithGeolonia)
   assert.equal(broken.status, 'service_error', '200でもCSV本文が不正なら住所データにしない')
   assert.equal(broken.acceptedPoint, null)
@@ -226,6 +247,7 @@ test('非2xxと不正な本文を住所データとしてキャッシュしな�
   assert.equal(afterEmpty.status, 'accepted_candidate')
 
   const brokenJson = await geocodeAddress(address('安芸区'), normalizeWithGeolonia)
+  assertAttempts(t, '/広島県/広島市安芸区.json', 3)
   const afterBrokenJson = await geocodeAddress(address('安芸区'), normalizeWithGeolonia)
   assert.equal(brokenJson.status, 'service_error')
   assert.equal(brokenJson.acceptedPoint, null)
@@ -249,10 +271,8 @@ test('非2xxと不正な本文を住所データとしてキャッシュしな�
   config.japaneseAddressesApi = `http://127.0.0.1:${sideAddress.port}/api/ja`
   const originalFetch = globalThis.fetch
   await withGuardedAddressFetch(async () => {
-    await assert.rejects(
-      fetch(`http://127.0.0.1:${sideAddress.port}/api/ja/.json`),
-      /503/,
-    )
+    const upstream = await fetch(`http://127.0.0.1:${sideAddress.port}/api/ja/.json`)
+    assert.equal(upstream.status, 503)
     const other = await fetch(`http://127.0.0.1:${sideAddress.port}/health`)
     assert.equal(other.status, 200)
     assert.equal(await other.text(), 'ok')
@@ -270,11 +290,12 @@ function gate() {
 
 test('workerd で同時リクエストと住所データの障害復旧を確認する', { timeout: 90_000 }, async (t) => {
   queues.clear()
+  requestTimes.clear()
   const waiting = gate()
   const release = gate()
   t.after(release.open)
   enqueue('/.json', [{ status: 200, body: JA }])
-  for (const ward of ['中区', '東区', '西区']) {
+  for (const ward of ['中区', '東区', '西区', '安佐北区', '佐伯区', '安芸区']) {
     enqueue(`/広島県/広島市${ward}.json`, [{ status: 200, body: TOWN }])
   }
   enqueue('/広島県/広島市南区.json', [
@@ -289,19 +310,25 @@ test('workerd で同時リクエストと住所データの障害復旧を確認
       waiting.open()
       await release.promise
     },
-  }, csv])
+  }, csv, { status: 503, body: '' }])
+  enqueue('/広島県/広島市安佐北区-住居表示.txt', [...failedAttempts(503, ''), csv])
+  enqueue('/広島県/広島市佐伯区-住居表示.txt', [{ status: 429, body: '' }, csv])
+  enqueue('/広島県/広島市安芸区-住居表示.txt', [{ status: 404, body: '' }, csv])
   enqueue('/広島県/広島市東区-住居表示.txt', [csv])
   enqueue('/広島県/広島市南区-住居表示.txt', [
-    { status: 206, body: 'broken' },
-    { status: 206, body: 'x'.repeat(Buffer.byteLength(RESIDENTIAL_CSV)) },
+    { status: 206, body: RESIDENTIAL_CSV.slice(0, -5) },
+    ...failedAttempts(206, 'x'.repeat(Buffer.byteLength(RESIDENTIAL_CSV))),
     csv,
   ])
   const timedOut = gate()
   t.after(timedOut.open)
-  enqueue('/広島県/広島市西区-住居表示.txt', [{
+  const stalledResponse = {
     ...csv,
     beforeSend: () => timedOut.promise,
-  }, csv])
+  }
+  enqueue('/広島県/広島市西区-住居表示.txt', [
+    stalledResponse, stalledResponse, stalledResponse, csv,
+  ])
 
   const originalEndpoint = config.japaneseAddressesApi
   const server = await listen()
@@ -344,8 +371,6 @@ test('workerd で同時リクエストと住所データの障害復旧を確認
     assert.deepEqual(concurrent.assessment.acceptedPoint, { latitude: LAT, longitude: LNG })
     assert.deepEqual((await assess('/retry')).acceptedPoint, { latitude: LAT, longitude: LNG })
     assert.equal((await assess('/malformed')).status, 'service_error')
-    assert.equal((await assess('/malformed')).status, 'service_error')
-    assert.equal((await assess('/malformed')).status, 'service_error')
     assert.equal((await assess('/malformed')).status, 'accepted_candidate')
   } finally {
     release.open()
@@ -354,9 +379,25 @@ test('workerd で同時リクエストと住所データの障害復旧を確認
   assert.equal(failed.status, 'service_error')
   assert.equal(failed.acceptedPoint, null)
   assert.deepEqual(failed.failure, { kind: 'upstream', retryable: true })
+  assertAttempts(t, '/広島県/広島市中区-住居表示.txt', 4)
   assert.deepEqual((await assess('/retry')).acceptedPoint, { latitude: LAT, longitude: LNG })
 
+  const unavailable = await assess('/unavailable')
+  assert.equal(unavailable.status, 'service_error')
+  assert.equal(unavailable.acceptedPoint, null)
+  assertAttempts(t, '/広島県/広島市安佐北区-住居表示.txt', 3)
+  assert.deepEqual((await assess('/unavailable')).acceptedPoint, { latitude: LAT, longitude: LNG })
+
+  assert.deepEqual((await assess('/limited')).acceptedPoint, { latitude: LAT, longitude: LNG })
+  assertAttempts(t, '/広島県/広島市佐伯区-住居表示.txt', 2)
+  const missing = await assess('/missing')
+  assert.equal(missing.status, 'service_error')
+  assert.deepEqual(missing.failure, { kind: 'upstream', retryable: false })
+  assertAttempts(t, '/広島県/広島市安芸区-住居表示.txt', 1)
+  assert.deepEqual((await assess('/missing')).acceptedPoint, { latitude: LAT, longitude: LNG })
+
   const timeout = await assess('/timeout')
+  assertAttempts(t, '/広島県/広島市西区-住居表示.txt', 3)
   timedOut.open()
   assert.equal(timeout.status, 'service_error')
   assert.equal(timeout.acceptedPoint, null)
