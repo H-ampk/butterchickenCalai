@@ -1,5 +1,7 @@
 import { config } from '@geolonia/normalize-japanese-addresses'
 import { geocodeAddress } from '../src/geocoding/geocodeAddress.ts'
+import { withAddressDeadline } from '../src/geocoding/addressDeadline.ts'
+import { normalizeWithGeolonia } from '../src/geocoding/geoloniaAdapter.ts'
 import { buildAddressReview } from '../src/geocoding/reviewData.ts'
 
 const PUBLIC_DATA_URL = 'https://japanese-addresses-v2.geoloniamaps.com/api/ja'
@@ -16,12 +18,15 @@ const addresses = new Map([
   ['/limited', '広島県広島市佐伯区国泰寺町一丁目6-34'],
   ['/missing', '広島県広島市安芸区国泰寺町一丁目6-34'],
   ['/review', '広島県広島市中区国泰寺町一丁目'],
+  ['/deadline-headers', '広島県広島市中区国泰寺町一丁目6-34'],
+  ['/deadline-body', '広島県広島市東区国泰寺町一丁目6-34'],
+  ['/deadline-backoff', '広島県広島市南区国泰寺町一丁目6-34'],
 ])
 
 let active = 0
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname
     const address = env.ADDRESS_DATA_URL === PUBLIC_DATA_URL
       ? (path === '/public-data' ? PUBLIC_ADDRESS : undefined)
@@ -36,7 +41,13 @@ export default {
     const overlapping = active > 0
     active += 1
     try {
-      const assessment = await geocodeAddress(address)
+      const assessment = await geocodeAddress(address, path.startsWith('/deadline-')
+        ? (input) => withAddressDeadline(
+          () => normalizeWithGeolonia(input),
+          (cleanup) => ctx.waitUntil(cleanup),
+          path === '/deadline-backoff' ? 80 : 250,
+        )
+        : undefined)
       return Response.json({
         assessment,
         overlapping,

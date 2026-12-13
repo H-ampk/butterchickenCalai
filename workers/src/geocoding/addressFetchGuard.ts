@@ -1,4 +1,5 @@
 import { config } from '@geolonia/normalize-japanese-addresses'
+import { addressDeadline } from './addressDeadline.ts'
 
 const ADDRESS_FETCH_TIMEOUT_MS = 5_000
 const ADDRESS_CSV_HEADERS = new Set([
@@ -44,12 +45,22 @@ function install(): () => void {
     if (!isAddressRequest(input)) {
       return originalFetch(input, init)
     }
-    const timeout = AbortSignal.timeout(ADDRESS_FETCH_TIMEOUT_MS)
+    const deadline = addressDeadline.getStore()
+    deadline?.check()
+    const signals = [AbortSignal.timeout(ADDRESS_FETCH_TIMEOUT_MS)]
+    if (deadline) signals.push(deadline.signal)
     const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : null)
-    const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout
-    const response = await originalFetch(input, { ...init, signal, redirect: 'manual' })
+    if (callerSignal) signals.push(callerSignal)
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
-    return validateAddressResponse(response, headers.has('Range'))
+    try {
+      const response = await originalFetch(input, { ...init, signal: AbortSignal.any(signals), redirect: 'manual' })
+      const validated = await validateAddressResponse(response, headers.has('Range'))
+      deadline?.check()
+      return validated
+    } catch (error) {
+      deadline?.check()
+      throw error
+    }
   }
   globalThis.fetch = guardedFetch
 
