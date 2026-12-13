@@ -3,6 +3,7 @@
   "name": "butterchicken-geocoding-test",
   "main": "./test/geocoding-probe.ts",
   "compatibility_date": "2026-11-03",
+  "compatibility_flags": ["nodejs_als"],
   "workers_dev": false,
   "preview_urls": false
 }

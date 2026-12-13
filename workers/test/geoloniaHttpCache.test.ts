@@ -26,7 +26,13 @@ const RESIDENTIAL_CSV = [
   '',
 ].join('\n')
 
-type Scripted = { status: number; body: string; beforeSend?: () => Promise<void> }
+type Scripted = {
+  status: number
+  body: string
+  beforeSend?: () => Promise<void>
+  beforeEnd?: () => Promise<void>
+  onClose?: () => void
+}
 
 const queues = new Map<string, Scripted[]>()
 const requestTimes = new Map<string, number[]>()
@@ -111,9 +117,17 @@ async function listen(): Promise<Server> {
       response.end(error instanceof Error ? error.message : 'missing')
       return
     }
+    if (scripted.onClose) response.on('close', scripted.onClose)
     await scripted.beforeSend?.()
+    if (response.destroyed) return
     response.writeHead(scripted.status, { 'content-type': 'application/json; charset=utf-8' })
-    response.end(scripted.body)
+    if (scripted.beforeEnd) {
+      response.write(scripted.body)
+      await scripted.beforeEnd()
+      if (!response.destroyed) response.end()
+    } else {
+      response.end(scripted.body)
+    }
   })
   await new Promise<void>((resolve) => {
     server.listen(0, '127.0.0.1', () => resolve())
@@ -288,6 +302,38 @@ function gate() {
   return { promise, open }
 }
 
+async function startGeocodingWorker(t: TestContext) {
+  const originalEndpoint = config.japaneseAddressesApi
+  const server = await listen()
+  const fixtureUrl = config.japaneseAddressesApi
+  config.japaneseAddressesApi = originalEndpoint
+  t.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  const worker = await unstable_dev(fileURLToPath(new URL('./geocoding-probe.ts', import.meta.url)), {
+    config: fileURLToPath(new URL('../wrangler.geocoding-test.jsonc', import.meta.url)),
+    ip: '127.0.0.1',
+    port: 0,
+    local: true,
+    vars: { ADDRESS_DATA_URL: fixtureUrl },
+    experimental: { disableDevRegistry: true, disableExperimentalWarning: true },
+  })
+  t.after(() => worker.stop())
+
+  async function probe(path: string) {
+    const response = await worker.fetch(path)
+    assert.equal(response.status, 200, await response.clone().text())
+    return await response.json() as {
+      assessment: GeocodeAssessment
+      overlapping: boolean
+      review: ReviewCoordinateRecord | null
+    }
+  }
+
+  return { worker, probe, assess: async (path: string) => (await probe(path)).assessment }
+}
+
 test('workerd で同時リクエストと住所データの障害復旧を確認する', { timeout: 90_000 }, async (t) => {
   queues.clear()
   requestTimes.clear()
@@ -330,37 +376,7 @@ test('workerd で同時リクエストと住所データの障害復旧を確認
     stalledResponse, stalledResponse, stalledResponse, csv,
   ])
 
-  const originalEndpoint = config.japaneseAddressesApi
-  const server = await listen()
-  const fixtureUrl = config.japaneseAddressesApi
-  config.japaneseAddressesApi = originalEndpoint
-  t.after(() => {
-    server.close()
-    server.closeAllConnections()
-  })
-  const worker = await unstable_dev(fileURLToPath(new URL('./geocoding-probe.ts', import.meta.url)), {
-    config: fileURLToPath(new URL('../wrangler.geocoding-test.jsonc', import.meta.url)),
-    ip: '127.0.0.1',
-    port: 0,
-    local: true,
-    vars: { ADDRESS_DATA_URL: fixtureUrl },
-    experimental: { disableDevRegistry: true, disableExperimentalWarning: true },
-  })
-  t.after(() => worker.stop())
-
-  async function probe(path: string) {
-    const response = await worker.fetch(path)
-    assert.equal(response.status, 200, await response.clone().text())
-    return await response.json() as {
-      assessment: GeocodeAssessment
-      overlapping: boolean
-      review: ReviewCoordinateRecord | null
-    }
-  }
-
-  async function assess(path: string) {
-    return (await probe(path)).assessment
-  }
+  const { worker, probe, assess } = await startGeocodingWorker(t)
 
   assert.equal((await worker.fetch('/health')).status, 404)
   const first = assess('/retry')
@@ -408,4 +424,78 @@ test('workerd で同時リクエストと住所データの障害復旧を確認
   assert.equal(review.assessment.acceptedPoint, null)
   assert.equal(review.review?.acceptedCandidate, null)
   assert.ok(review.review?.referencePoint)
+})
+
+test('workerd で全体期限後の通信とキャッシュを確認する', { timeout: 30_000 }, async (t) => {
+  queues.clear()
+  requestTimes.clear()
+  enqueue('/.json', [{ status: 200, body: JA }])
+  for (const ward of ['中区', '東区', '南区', '西区', '佐伯区', '安芸区']) {
+    enqueue(`/広島県/広島市${ward}.json`, [{ status: 200, body: TOWN }])
+  }
+  const csv = { status: 206, body: RESIDENTIAL_CSV }
+  enqueue('/広島県/広島市西区-住居表示.txt', [csv])
+  const { probe, assess } = await startGeocodingWorker(t)
+  assert.equal((await assess('/timeout')).status, 'accepted_candidate')
+
+  for (const [scenario, ward, retryPath, concurrentPath, concurrentWard] of [
+    ['headers', '中区', '/retry', '/limited', '佐伯区'],
+    ['body', '東区', '/concurrent', '/missing', '安芸区'],
+    ['backoff', '南区', '/malformed', null, null],
+  ] as const) {
+    const arrived = gate()
+    const closed = gate()
+    const release = gate()
+    const concurrentArrived = gate()
+    const concurrentRelease = gate()
+    t.after(release.open)
+    const path = `/広島県/広島市${ward}-住居表示.txt`
+    const waitForAbort = () => {
+      arrived.open()
+      return release.promise
+    }
+    const failure: Scripted = scenario === 'headers'
+      ? { ...csv, beforeSend: waitForAbort, onClose: closed.open }
+      : scenario === 'body'
+        ? { ...csv, body: csv.body.slice(0, 5), beforeEnd: waitForAbort, onClose: closed.open }
+        : { status: 503, body: '', beforeSend: async () => arrived.open() }
+    enqueue(path, [failure, csv])
+    if (concurrentWard) {
+      enqueue(`/広島県/広島市${concurrentWard}-住居表示.txt`, [{
+        ...csv,
+        beforeSend: async () => {
+          concurrentArrived.open()
+          await concurrentRelease.promise
+        },
+      }])
+    }
+
+    try {
+      const pending = assess(`/deadline-${scenario}`)
+      await Promise.race([arrived.promise, pending.then(() => assert.fail('期限前にフィクスチャへ到達しませんでした'))])
+      const inParallel = concurrentPath ? probe(concurrentPath) : null
+      if (inParallel) {
+        await Promise.race([concurrentArrived.promise, inParallel.then(() => assert.fail('並行取得が開始されませんでした'))])
+      }
+      const result = await pending
+      assert.equal(result.status, 'service_error')
+      assert.equal(result.acceptedPoint, null)
+      assert.deepEqual(result.failure, { kind: 'timeout', retryable: true })
+      if (inParallel) {
+        concurrentRelease.open()
+        const concurrent = await inParallel
+        assert.equal(concurrent.overlapping, true)
+        assert.deepEqual(concurrent.assessment.acceptedPoint, { latitude: LAT, longitude: LNG })
+      }
+      if (scenario !== 'backoff') await closed.promise
+      // 上流の 100 / 200 ms のバックオフが過ぎても、期限切れの取得は増えない。
+      await new Promise<void>((resolve) => setTimeout(resolve, 350))
+      assertAttempts(t, path, 1)
+      assert.deepEqual((await assess(retryPath)).acceptedPoint, { latitude: LAT, longitude: LNG })
+      assertAttempts(t, path, 2)
+    } finally {
+      release.open()
+      concurrentRelease.open()
+    }
+  }
 })
