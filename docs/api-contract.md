@@ -420,6 +420,8 @@ Issue 本文は、この改訂では書き換えていません。
 
 ## 書き込みAPIの技術的な採用候補（#42）
 
+実装範囲は [登録権限と認証方式の比較（#58）](authorization-design.md) で検討中です。管理用 HTTP API を設けない案も含みます。
+
 **未実装・チーム確認前。** 公開 GET は引き続き認証不要。以下は [#58](https://github.com/H-ampk/butterchickenCalai/issues/58) が API を必要と判断した場合の案。ファイル投入のみなら [#49](https://github.com/H-ampk/butterchickenCalai/issues/49) は公開書き込み API を作らない。削除は別途合意した操作だけを有効にする。無認証の仮実装も置かない。
 
 ### 操作と権限
