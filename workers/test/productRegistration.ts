@@ -73,7 +73,8 @@ export async function checkProducts(db: D1Database, legacyBox: string) {
       }
       const findProduct = (items: Array<{ id: string }>) => items.find(item => item.id === expected.id)
       assert.deepEqual(findProduct(JSON.parse(json).items), expected)
-      for (const path of [`discounts/${expected.id}`, `shops/${shopId}/discounts`]) {
+      const paths: string[] = [`discounts/${expected.id}`, `shops/${shopId}/discounts`]
+      for (const path of paths) {
         const result = await respondToReadApi(new Request(`http://localhost/api/v1/${path}`),
           { database: db, now: new Date('2026-12-' + time + 'Z') })
         assert.equal(result?.status, 200)
