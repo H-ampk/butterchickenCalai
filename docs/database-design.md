@@ -1,5 +1,14 @@
 # D1 の追加スキーマ設計（#63）
 
+## ローカル実装の範囲（PR #110 からの差分）
+
+[0002_gmail_intake.sql](../workers/migrations/0002_gmail_intake.sql) で Gmail 用の intake_jobs と gmail_poll_state を追加した。**本番用スキーマの正式採用は未合意**。公開2表と 0001 は変更しない。[列・制約と検証手順](gmail-intake.md) を参照。
+
+- #113 の Cursor はジョブとは別に受信箱単位で進むため、gmail_poll_state を追加した。ページ移動と受付確定を別々に再実行できる。占有と待機は Unix 秒で比較する。
+- intake_jobs は Gmail のキーを必須とし、状態は received、rejected と後続処理用の running、failed に限定する。CLI 拡張時は後続 migration で source と受信箱 FK の必須条件を入力元別に変更し、submission_id、input_hash、actor_id を追加する案。grant_id、候補件数、成功状態は権限・候補・監査の導入時に検討する。
+
+## 以下は PR #110 時点の設計案と調査記録
+
 2026年12月14日、main 3dfeec4（PR #109）時点の提案。**公開用の2表を維持し、非公開の4表と既存各表の版列を追加する案**を推奨する。新規 migration、認証、取り込み、公開方法は未確定。学科長・企業側への確認と別途の許可を得るまで本番反映しない。
 
 ## 現行スキーマと [Issue #63](https://github.com/H-ampk/butterchickenCalai/issues/63) の進捗

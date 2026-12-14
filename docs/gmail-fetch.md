@@ -17,17 +17,17 @@ workers/src/gmail/poll.ts の pollGmail に内部 mailboxId、env、受付先 in
 1回の暫定上限は5ページ、重複・既受付を含む20件、経過30秒。response.ts で Content-Length とストリーム実測を確認（Gmail 256 KiB、OAuth 16 KiB）。通信は Gmail 5秒、OAuth 10秒、残り時間が短ければ短縮。受付先の待機も残り時間以内。実行中のストレージ処理は遅れて確定し得る。
 
 - 空ページでも nextPageToken をたどる。上限時は残り ID を pending に保持し、次回は同じ箱の pending、next の順に続ける。完走時は resume なし。次は先頭から再走査し、検索中の到着や順序変動を補う。日時の境界や既読状態には依存しない。
-- 直近32トークンの再出現で cycle、一覧の HTTP 400 等で http_error として位置を破棄。長い循環、トークン失効の反復、流入が処理能力を超える場合の進捗は保証できない。#63・#88 で受信箱別の位置保存、世代照合、占有期限、停滞監視と再走査を設計する。保存前の停止では前の位置を再利用。位置には ID とトークンを含むためログ出力禁止。
-- [intake_jobs 案](database-design.md) の内部 mailbox_id と Gmail message_id の組で Intake.has を照合。最終判定は enqueueOnce が一意制約と再実行可能な仕事への引き渡しを原子的に行い received / duplicate を返す。ReceivedMail は識別子と subject、body。受け付けた仕事は後続失敗でも残し、再取得側で二重投入しない。テストだけ Map で保持。永続版は本文を保存せず再取得する場合の消失対策、候補化、占有と登録結果の原子性を #63・#88 で調整する。
+- 直近32トークンの循環、一覧の http_error で位置を破棄。受信箱ごとの占有、版照合、再開、停止条件は [ローカル D1 受付](gmail-intake.md) を参照。位置には ID とトークンを含むためログ出力禁止。
+- Intake.has で確定済みキーを照合し、enqueueOnce が再取得用の仕事を一意に確定する。ReceivedMail の件名と本文はメモリ内のみ。D1 では rejectOnce が対象外・不正メールの拒否も記録する。
 - #82 の parseMailCommand との接続はテストのみ。[#58 の真正性と操作権限](authorization-design.md)には別途信頼できる証拠が必要。受付・構文成功で #86 店舗、#87 商品の登録や公開を許さない。#89 で表示までの結合、#90 で履歴・保留・再処理を検討。対象外の履歴、即公開・承認制は未決定。
 
 ## 障害
 
 返却する errors は固定コードのみ。本文、エラー応答、アドレス、秘密、例外の原文は記録しない。既受付分は維持する。
 
-- OAuth 失敗 auth、Gmail 401 unauthorized、403 forbidden、429 rate_limited、5xx google_unavailable、network、timeout、redirect、deadline は中断。401 は次回新しい認証インスタンスで更新。継続する場合は管理者が権限・失効を確認。
-- 404 not_found、その他 http_error、json、structure、response_size、mime、decode、body_size、intake は詳細・受付なら未確定のまま次の ID へ進み、次の全走査で再評価。一覧失敗時は原則その位置で停止。
-- 同一実行中の再試行は0回。次回の定期実行に委ねる。Retry-After はまだ解釈しない。本番化前に秒数と HTTP 日付を検証し、次回可能時刻と連続失敗回数を保存して長い待機指示を尊重する。
+- ローカル D1 では認証失効・401・403・転送で停止。429、5xx、通信失敗等で中断し、再開位置を保持する。
+- 受付失敗は未確定 ID から再開。詳細404、MIME・復号・サイズ違反は D1 で拒否確定後に次へ進む。rejectOnce のないメモリ検証では個別の不正メールを次の走査で再評価する。
+- 同一実行中の再試行は0回。D1 で Retry-After（秒数と HTTP 日付）、連続失敗数、次回可能時刻を管理する。
 
 ## 実行間隔の提案
 
@@ -41,7 +41,7 @@ workers/src/gmail/poll.ts の pollGmail に内部 mailboxId、env、受付先 in
 
 暫定推奨は5分。1分の5分の1の実行回数で15分より反映待ちを短くできる。正式決定は到着量と必要な鮮度の確認後。全走査に複数回かかればさらに遅れる。
 
-[Workers 制限](https://developers.cloudflare.com/workers/platform/limits/)の Cron 経過15分、外部サブリクエスト Free 50 / Paid 10000 を参照。最大25 GET と通常1回の OAuth。短命トークンの毎回更新では最大50通信で余裕がなく、永続化追加時に再計算する。1時間未満の Cron CPU は Free 10ms、Paid 既定30秒。Free での CPU 適合は未確認。
+[Workers 制限](https://developers.cloudflare.com/workers/platform/limits/)の Cron 経過15分、外部サブリクエスト Free 50 / Paid 10000 を参照。最大25 GET と通常1回の OAuth。短命トークンの毎回更新では最大50通信で余裕がなく、D1 呼び出しを含む総量は本番化前に再計算する。1時間未満の Cron CPU は Free 10ms、Paid 既定30秒。Free での CPU 適合は未確認。
 
 ## ローカル確認
 
