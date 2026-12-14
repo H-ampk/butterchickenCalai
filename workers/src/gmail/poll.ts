@@ -2,10 +2,12 @@ import type { GmailSecrets } from './auth.ts'
 import { gmailClient } from './client.ts'
 import { FetchFailure, type Failure } from './response.ts'
 
-interface Key { mailboxId: string; messageId: string }
+export interface Key { mailboxId: string; messageId: string }
+export type Rejection = 'mime' | 'decode' | 'body_size' | 'response_size' | 'not_found' | 'subject'
 export interface ReceivedMail extends Key { subject: string; body: string }
 
 export interface Intake {
+  rejectOnce?(key: Key, code: Rejection): Promise<void>
   has(key: Key): Promise<boolean>
   // 一意キーの確保と再処理可能な仕事の引き渡しを一緒に確定する。
   enqueueOnce(mail: ReceivedMail): Promise<'received' | 'duplicate'>
@@ -18,7 +20,7 @@ export interface Cursor {
   recent: string[]
 }
 
-interface Options {
+export interface Options {
   env: GmailSecrets
   mailboxId: string
   intake: Intake
@@ -39,7 +41,8 @@ export async function pollGmail(options: Options) {
   let pages = 0
   let examined = 0
   let received = 0
-  const result = (resume?: Cursor) => ({ pages, examined, received, errors, resume })
+  const result = (resume?: Cursor, failure?: Failure, retryAt?: number) =>
+    ({ pages, examined, received, errors, resume, failure, retryAt })
 
   // 外部実装の待ち時間も制限する。遅れて確定しても一意キーで再照合可能。
   async function store<T>(operation: () => Promise<T>) {
@@ -59,7 +62,7 @@ export async function pollGmail(options: Options) {
   while (true) {
     if (Date.now() >= until) {
       errors.push('deadline')
-      return result(state)
+      return result(state, 'deadline')
     }
     try {
       if (!state.pending.length) {
@@ -80,17 +83,25 @@ export async function pollGmail(options: Options) {
       if (!seen.has(messageId) && !await store(() => intake.has(key))) {
         seen.add(messageId)
         const mail = await client.detail(messageId)
+        if (!mail && intake.rejectOnce) await store(() => intake.rejectOnce!(key, 'subject'))
         if (mail && await store(() => intake.enqueueOnce({ ...key, ...mail })) === 'received') received++
       }
     } catch (error) {
       const code = error instanceof FetchFailure ? error.code : 'structure'
       errors.push(code)
-      if (code === 'cycle' || (!state.pending.length && code === 'http_error')) return result()
-      if (!state.pending.length || ['auth', 'unauthorized', 'forbidden', 'rate_limited',
+      if (code === 'cycle' || (!state.pending.length && code === 'http_error')) return result(undefined, code)
+      if (state.pending.length && intake.rejectOnce && (code === 'mime' || code === 'decode' ||
+          code === 'body_size' || code === 'response_size' || code === 'not_found')) {
+        try {
+          await store(() => intake.rejectOnce!({ mailboxId, messageId: state.pending[0] }, code))
+        } catch {
+          errors.push('intake')
+          return result(state, 'intake')
+        }
+      } else if (intake.rejectOnce || code === 'intake' || !state.pending.length || ['auth', 'unauthorized', 'forbidden', 'rate_limited',
         'google_unavailable', 'network', 'timeout', 'deadline', 'redirect'].includes(code)) {
-        return result(state)
+        return result(state, code, error instanceof FetchFailure ? error.retryAt : undefined)
       }
-      // 個別の不正メールや受付失敗は記録せず、次の全走査で再取得する。
     }
     state.pending.shift()
     if (!state.pending.length && !state.next) return result()

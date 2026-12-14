@@ -1,5 +1,5 @@
 import { createGmailAuth, GmailAuthError, type GmailSecrets } from './auth.ts'
-import { discard, FetchFailure, readJson, record } from './response.ts'
+import { discard, FetchFailure, readJson, record, retryAfter } from './response.ts'
 import { extractMail } from './message.ts'
 
 const endpoint = 'https://gmail.googleapis.com/gmail/v1/users/me/messages'
@@ -25,7 +25,12 @@ export function gmailClient(env: GmailSecrets, request: typeof fetch, until: num
       auth ??= createGmailAuth(env, request, until)
       token = await auth.getAccessToken()
     } catch (error) {
-      if (error instanceof GmailAuthError && error.code === 'timeout') throw new FetchFailure('timeout')
+      if (error instanceof GmailAuthError) {
+        if (error.code === 'network_error') throw new FetchFailure('network')
+        if (error.code === 'timeout' || error.code === 'rate_limited' || error.code === 'google_unavailable') {
+          throw new FetchFailure(error.code, error.retryAt)
+        }
+      }
       throw new FetchFailure('auth')
     }
     const remaining = until - Date.now()
@@ -44,8 +49,8 @@ export function gmailClient(env: GmailSecrets, request: typeof fetch, until: num
       if (response.redirected || status !== 200) {
         discard(response)
         if (response.redirected || (status >= 300 && status < 400)) throw new FetchFailure('redirect')
-        if (status in statuses) throw new FetchFailure(statuses[status as keyof typeof statuses])
-        throw new FetchFailure(status >= 500 ? 'google_unavailable' : 'http_error')
+        if (status in statuses) throw new FetchFailure(statuses[status as keyof typeof statuses], retryAfter(response))
+        throw new FetchFailure(status >= 500 ? 'google_unavailable' : 'http_error', retryAfter(response))
       }
       return readJson(response, 262144)
     }

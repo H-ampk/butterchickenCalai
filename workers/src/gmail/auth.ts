@@ -1,4 +1,4 @@
-import { discard, readJson } from './response.ts'
+import { discard, readJson, retryAfter } from './response.ts'
 
 export interface GmailSecrets {
   GMAIL_CLIENT_ID?: string
@@ -24,9 +24,11 @@ type AuthCode =
 export class GmailAuthError extends Error {
   readonly code: AuthCode
 
-  constructor(code: AuthCode) {
+  readonly retryAt?: number
+  constructor(code: AuthCode, retryAt?: number) {
     super(code)
     this.code = code
+    this.retryAt = retryAt
   }
 }
 
@@ -98,7 +100,7 @@ async function refresh(body: URLSearchParams, request: typeof fetch, until: numb
     }
     if (status !== 200 && status !== 400 && status !== 401) {
       discard(response)
-      throw new GmailAuthError(classify(status, null))
+      throw new GmailAuthError(classify(status, null), retryAfter(response))
     }
     const data = await readJson(response, 16_384).catch(() => null)
     if (status !== 200) throw new GmailAuthError(classify(status, data))

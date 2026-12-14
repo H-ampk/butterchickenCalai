@@ -6,10 +6,22 @@ export type Failure =
 
 export class FetchFailure extends Error {
   readonly code: Failure
-  constructor(code: Failure) {
+  readonly retryAt?: number
+  constructor(code: Failure, retryAt?: number) {
     super(code)
     this.code = code
+    this.retryAt = retryAt
   }
+}
+
+export function retryAfter(response: Response): number | undefined {
+  const value = response.headers.get('Retry-After')?.trim()
+  if (!value) return
+  if (/^\d+$/.test(value)) {
+    return Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(Date.now() / 1000) + Number(value))
+  }
+  const time = Date.parse(value)
+  if (Number.isFinite(time) && new Date(time).toUTCString() === value) return time / 1000
 }
 
 export function record(value: unknown): Record<string, unknown> {
