@@ -1,3 +1,5 @@
+import { discard, readJson } from './response.ts'
+
 export interface GmailSecrets {
   GMAIL_CLIENT_ID?: string
   GMAIL_CLIENT_SECRET?: string
@@ -73,13 +75,14 @@ function parseToken(data: unknown, started: number): Token {
   return { value: data.access_token, refreshAt }
 }
 
-async function refresh(body: URLSearchParams, request: typeof fetch): Promise<Token> {
+async function refresh(body: URLSearchParams, request: typeof fetch, until: number): Promise<Token> {
   const controller = new AbortController()
   const started = Date.now()
   const deadline = new Promise<never>((_, reject) => {
     controller.signal.addEventListener('abort', () => reject(new GmailAuthError('timeout')))
   })
-  const timer = setTimeout(() => controller.abort(), 10_000)
+  if (started >= until) throw new GmailAuthError('timeout')
+  const timer = setTimeout(() => controller.abort(), Math.min(10_000, until - started))
 
   async function exchange() {
     const response = await request(endpoint, {
@@ -90,12 +93,14 @@ async function refresh(body: URLSearchParams, request: typeof fetch): Promise<To
     })
     const { status } = response
     if (response.redirected || (status >= 300 && status < 400)) {
+      discard(response)
       throw new GmailAuthError('redirect')
     }
     if (status !== 200 && status !== 400 && status !== 401) {
+      discard(response)
       throw new GmailAuthError(classify(status, null))
     }
-    const data = await response.json().catch(() => null)
+    const data = await readJson(response, 16_384).catch(() => null)
     if (status !== 200) throw new GmailAuthError(classify(status, data))
     return parseToken(data, started)
   }
@@ -112,7 +117,7 @@ async function refresh(body: URLSearchParams, request: typeof fetch): Promise<To
 }
 
 // 受信処理のイベントごとに生成する。別リクエストの I/O を共有しない。
-export function createGmailAuth(env: GmailSecrets, request: typeof fetch = fetch) {
+export function createGmailAuth(env: GmailSecrets, request: typeof fetch = fetch, until = Infinity) {
   const body = new URLSearchParams({
     client_id: required(env.GMAIL_CLIENT_ID),
     client_secret: required(env.GMAIL_CLIENT_SECRET),
@@ -126,7 +131,7 @@ export function createGmailAuth(env: GmailSecrets, request: typeof fetch = fetch
     async getAccessToken(): Promise<string> {
       if (cached && Date.now() < cached.refreshAt) return cached.value
       cached = undefined
-      pending ??= refresh(body, request)
+      pending ??= refresh(body, request, until)
         .then(token => {
           cached = token
           return token
