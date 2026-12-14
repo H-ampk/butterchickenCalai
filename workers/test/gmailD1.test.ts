@@ -9,6 +9,7 @@ import { claimMailbox, pollLocal } from '../src/gmail/d1.ts'
 import { pollGmail } from '../src/gmail/poll.ts'
 import { handleRequest } from '../src/index.ts'
 import { fakeEnv, subject, token } from './gmail-probe.ts'
+import { checkRegistration } from './shopRegistration.ts'
 
 const page = (...ids: string[]) => ({ messages: ids.map(id => ({ id })) })
 const detail = (id: string) => ({
@@ -181,6 +182,15 @@ test('開発 seed 入りローカル D1 で受付、再起動、占有と公開�
     const stored = [await rows('intake_jobs'), await rows('gmail_poll_state'),
       logs.map(l => l.mock.calls.map(c => c.arguments))]
     assert.doesNotMatch(JSON.stringify(stored), /PRIVATE_BODY|fake-access|fake-client|fake-secret|fake-refresh/)
+    const jobs = await rows('intake_jobs')
+    await proxy.dispose()
+    apply('migrations/0003_shop_registration.sql')
+    proxy = await open()
+    db = proxy.env.DB
+    assert.deepEqual(await rows('intake_jobs'), jobs.map(row => ({ ...row, shop_id: null })))
+    await t.test('店舗登録、公開制御、競合と原子的な確定', () => checkRegistration(db))
+    assert.deepEqual((await rows('shops')).filter(row => shops.some(old => old.id === row.id)), shops)
+    assert.deepEqual(await rows('discounts'), discounts)
   } finally {
     await proxy.dispose()
   }

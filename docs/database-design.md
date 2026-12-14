@@ -5,6 +5,7 @@
 [0002_gmail_intake.sql](../workers/migrations/0002_gmail_intake.sql) で Gmail 用の intake_jobs と gmail_poll_state を追加した。**本番用スキーマの正式採用は未合意**。公開2表と 0001 は変更しない。[列・制約と検証手順](gmail-intake.md) を参照。
 
 - #113 の Cursor はジョブとは別に受信箱単位で進むため、gmail_poll_state を追加した。ページ移動と受付確定を別々に再実行できる。占有と待機は Unix 秒で比較する。
+- [0003 の店舗登録検証](gmail-intake.md) で held、succeeded、shop_id を追加。以下は 0002 時点。
 - intake_jobs は Gmail のキーを必須とし、状態は received、rejected と後続処理用の running、failed に限定する。CLI 拡張時は後続 migration で source と受信箱 FK の必須条件を入力元別に変更し、submission_id、input_hash、actor_id を追加する案。grant_id、候補件数、成功状態は権限・候補・監査の導入時に検討する。
 
 ## 以下は PR #110 時点の設計案と調査記録
