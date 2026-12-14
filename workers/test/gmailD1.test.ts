@@ -10,6 +10,7 @@ import { pollGmail } from '../src/gmail/poll.ts'
 import { handleRequest } from '../src/index.ts'
 import { fakeEnv, subject, token } from './gmail-probe.ts'
 import { checkRegistration } from './shopRegistration.ts'
+import { checkProducts } from './productRegistration.ts'
 
 const page = (...ids: string[]) => ({ messages: ids.map(id => ({ id })) })
 const detail = (id: string) => ({
@@ -188,9 +189,27 @@ test('開発 seed 入りローカル D1 で受付、再起動、占有と公開�
     proxy = await open()
     db = proxy.env.DB
     assert.deepEqual(await rows('intake_jobs'), jobs.map(row => ({ ...row, shop_id: null })))
+    await db.prepare(`INSERT INTO intake_jobs
+      (id,source,mailbox_id,message_id,state,processed_at,attempts,shop_id,error_code) VALUES
+      ('saved','gmail',?,'saved','succeeded',unixepoch(),1,?,NULL),
+      ('legacy','gmail',?,'legacy','held',unixepoch(),1,NULL,'product')`)
+      .bind(box, shops[0].id, box).run()
+    const before = await rows('intake_jobs')
+    await proxy.dispose()
+    apply('migrations/0004_product_registration.sql')
+    proxy = await open()
+    db = proxy.env.DB
+    assert.deepEqual(await rows('intake_jobs'), before.map(row => ({
+      ...row, discount_id: null, product_only: Number(row.id === 'legacy'),
+    })))
     await t.test('店舗登録、公開制御、競合と原子的な確定', () => checkRegistration(db))
     assert.deepEqual((await rows('shops')).filter(row => shops.some(old => old.id === row.id)), shops)
-    assert.deepEqual(await rows('discounts'), discounts)
+    assert.deepEqual(await rows('discounts'), discounts.map(row => ({
+      ...row, regular_price: null, discount_price: null, stock: null,
+    })))
+    await t.test('商品登録、旧保留の再処理、公開期間と障害復旧', () => checkProducts(db, box))
+    assert.doesNotMatch(JSON.stringify([await rows('intake_jobs'), await rows('discounts'),
+      logs.map(l => l.mock.calls.map(c => c.arguments))]), /PRIVATE_BODY|fake-access|fake-client|fake-secret|fake-refresh/)
   } finally {
     await proxy.dispose()
   }
