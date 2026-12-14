@@ -40,7 +40,7 @@ export function getDiscountOrigin(discount: Discount): ListOrigin | undefined {
 }
 
 /**
- * 草案の割引オブジェクトを読む。
+ * 公開 API の割引オブジェクトを読む。
  * 日時の省略と null を同じに扱うかは未決定のため、項目が無いものを null にはしない。
  */
 function parseDiscount(value: unknown): Discount {
@@ -50,10 +50,17 @@ function parseDiscount(value: unknown): Discount {
   const discount: Discount = {
     id: requiredString(value, 'id'),
     shopId: requiredString(value, 'shopId'),
+    regularPrice: productNumber(value, 'regularPrice'),
+    discountPrice: productNumber(value, 'discountPrice'),
+    stock: productNumber(value, 'stock'),
     subject: requiredNullableString(value, 'subject'),
     content: requiredNullableString(value, 'content'),
     startsAt: requiredNullableString(value, 'startsAt'),
     endsAt: requiredNullableString(value, 'endsAt'),
+  }
+  if (discount.regularPrice !== null && discount.discountPrice !== null &&
+      discount.discountPrice > discount.regularPrice) {
+    throw new ApiResponseShapeError('割引価格が定価を超えています。')
   }
   const createdAt = optionalString(value, 'createdAt')
   const updatedAt = optionalString(value, 'updatedAt')
@@ -64,6 +71,16 @@ function parseDiscount(value: unknown): Discount {
     discount.updatedAt = updatedAt
   }
   return discount
+}
+
+function productNumber(record: Record<string, unknown>, key: string): number | null {
+  // 旧 API は商品情報のキーを返さない。
+  if (!Object.hasOwn(record, key) || record[key] === null) return null
+  const value = record[key]
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new ApiResponseShapeError(`割引の ${key} が非負の安全整数または null ではありません。`)
+  }
+  return value
 }
 
 function optionalString(record: Record<string, unknown>, key: string): string | undefined {

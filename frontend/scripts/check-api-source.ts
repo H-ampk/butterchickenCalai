@@ -349,6 +349,9 @@ test('api mode loads discounts and reports http and shape failures', async () =>
     })
   }, async () => {
     const discounts = await withEnv(apiEnv, () => getDiscounts())
+    assert.equal(discounts[0]?.regularPrice, null)
+    assert.equal(discounts[0]?.discountPrice, null)
+    assert.equal(discounts[0]?.stock, null)
     assert.equal(discounts[0]?.subject, null)
     assert.equal(discounts[0]?.content, '本文のみ')
     assert.equal('createdAt' in discounts[0]!, false)
@@ -358,10 +361,32 @@ test('api mode loads discounts and reports http and shape failures', async () =>
 
 const apiEnv = { source: 'api', base: 'http://127.0.0.1:8787' }
 
+test('商品情報のゼロと不明を区別し、不正な数値を拒否する', async () => {
+  const base = discountAt({ startsAt: null, endsAt: null })
+  const read = (item: unknown) => withFetch(async () => jsonResponse({ items: [item] }),
+    async () => {
+      const result = await withEnv(apiEnv, () => getDiscounts())
+      assert.deepEqual(result, [item])
+    })
+  for (const n of [null, 0, Number.MAX_SAFE_INTEGER]) {
+    const item = { ...base, regularPrice: n, discountPrice: n, stock: n }
+    await read(item)
+  }
+  for (const key of ['regularPrice', 'discountPrice', 'stock']) {
+    for (const value of ['0', false, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await assert.rejects(() => read({ ...base, [key]: value }), ApiResponseShapeError)
+    }
+  }
+  await assert.rejects(() => read({ ...base, regularPrice: 1, discountPrice: 2 }), ApiResponseShapeError)
+})
+
 function discountAt(period: Pick<Discount, 'startsAt' | 'endsAt'>): Discount {
   return {
     id: 'dev-discount-boundary',
     shopId: 'dev-shop-01',
+    regularPrice: null,
+    discountPrice: null,
+    stock: null,
     subject: '架空の境界',
     content: '判定用',
     startsAt: period.startsAt,

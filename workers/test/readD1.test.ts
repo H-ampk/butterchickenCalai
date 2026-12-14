@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
@@ -23,10 +23,17 @@ const BEFORE = '55555555-5555-4555-8555-555555555503'
 const DURING = '55555555-5555-4555-8555-555555555504'
 const BLANK = '55555555-5555-4555-8555-555555555508'
 
+function migrate(db: DatabaseSync) {
+  const directory = path.join(workersDir, 'migrations')
+  for (const name of readdirSync(directory).filter(name => name.endsWith('.sql')).sort()) {
+    db.exec(readFileSync(path.join(directory, name), 'utf8'))
+  }
+}
+
 function openSeededDatabase(): DatabaseSync {
   const db = new DatabaseSync(':memory:')
   db.exec('PRAGMA foreign_keys = ON')
-  db.exec(readFileSync(path.join(workersDir, 'migrations', '0001_initial.sql'), 'utf8'))
+  migrate(db)
   db.exec(readFileSync(path.join(workersDir, 'seeds', 'development.sql'), 'utf8'))
   db.exec(`
     INSERT INTO shops (id, name, address, latitude, longitude, name_search, address_search, created_at, updated_at)
@@ -154,6 +161,13 @@ test('seeded reads use the fixed sale clock and hide internal columns', async ()
     (item) => item.id === '55555555-5555-4555-8555-555555555507',
   )
   assert.equal(contentOnly?.subject, null)
+  assert.ok(contentOnly)
+  for (const key of ['regularPrice', 'discountPrice', 'stock']) {
+    assert.equal(Reflect.get(contentOnly, key), null)
+  }
+  const missingDiscount = await respondToReadApi(request('/api/v1/discounts/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
+    { database, now: SEED_NOW })
+  assert.equal(missingDiscount?.status, 404)
   assert.equal(JSON.stringify(discountBody).includes('createdAt'), false)
   assert.equal(JSON.stringify(discountBody).includes('updated_at'), false)
 
@@ -265,7 +279,7 @@ test('database failures stay distinct and do not echo SQL', async () => {
 
 test('shop search keeps LIKE for short patterns and instr when the pattern exceeds 50 bytes', async () => {
   const database = new DatabaseSync(':memory:')
-  database.exec(readFileSync(path.join(workersDir, 'migrations', '0001_initial.sql'), 'utf8'))
+  migrate(database)
   const statements: string[] = []
   const recording = recordingDatabase(database, statements)
 
@@ -333,7 +347,7 @@ test('shop search keeps LIKE for short patterns and instr when the pattern excee
 test('discount reads join shops past the 100 bind limit without changing the page', async () => {
   const database = new DatabaseSync(':memory:')
   database.exec('PRAGMA foreign_keys = ON')
-  database.exec(readFileSync(path.join(workersDir, 'migrations', '0001_initial.sql'), 'utf8'))
+  migrate(database)
   const statements: Array<{ sql: string; binds: number }> = []
   const recording = {
     prepare(sql: string) {
@@ -377,7 +391,7 @@ test('discount reads join shops past the 100 bind limit without changing the pag
     const body = await readJson(response!)
     const shops = database.prepare('SELECT id, name, address, latitude, longitude, created_at FROM shops').all()
     const discounts = database
-      .prepare('SELECT id, shop_id, subject, content, starts_at, ends_at, created_at FROM discounts')
+      .prepare('SELECT id, shop_id, subject, regular_price, discount_price, stock, content, starts_at, ends_at, created_at FROM discounts')
       .all()
     const expected = listPublicDiscounts(discounts as never[], shops as never[], { limit: 20, offset: 20 }, SEED_NOW)
     assert.equal(body.total, count)

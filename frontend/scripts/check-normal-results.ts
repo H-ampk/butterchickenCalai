@@ -138,6 +138,9 @@ function discount(
   return {
     id,
     shopId,
+    regularPrice: null,
+    discountPrice: null,
+    stock: null,
     subject: '架空の商品',
     content: '10%OFF',
     startsAt: period.startsAt,

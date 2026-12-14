@@ -52,7 +52,7 @@ FROM shops
 WHERE id = ?
 `
 
-const DISCOUNT_COLUMNS = 'd.id AS id, d.shop_id AS shop_id, d.subject AS subject, d.content AS content, d.starts_at AS starts_at, d.ends_at AS ends_at, d.created_at AS created_at'
+const DISCOUNT_COLUMNS = 'd.id AS id, d.shop_id AS shop_id, d.subject AS subject, d.regular_price, d.discount_price, d.stock, d.content AS content, d.starts_at AS starts_at, d.ends_at AS ends_at, d.created_at AS created_at'
 
 const SHOP_JOIN_COLUMNS = `
 s.id AS shop_id_joined,
@@ -77,7 +77,7 @@ WHERE d.id = ?
 `
 
 const DISCOUNTS_BY_SHOP_SQL = `
-SELECT id, shop_id, subject, content, starts_at, ends_at, created_at
+SELECT id, shop_id, subject, regular_price, discount_price, stock, content, starts_at, ends_at, created_at
 FROM discounts
 WHERE shop_id = ?
 `
@@ -213,6 +213,9 @@ function splitDiscountJoin(rows: readonly DiscountJoinRow[]): {
       id: row.id,
       shop_id: row.shop_id,
       subject: row.subject,
+      regular_price: row.regular_price,
+      discount_price: row.discount_price,
+      stock: row.stock,
       content: row.content,
       starts_at: row.starts_at,
       ends_at: row.ends_at,

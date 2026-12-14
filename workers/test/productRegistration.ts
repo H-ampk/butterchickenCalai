@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { claimMailbox } from '../src/gmail/d1.ts'
 import { registerMail, registerShop } from '../src/gmail/registerShop.ts'
 import type { ProductPermission } from '../src/gmail/registerProduct.ts'
+import type { PublicDiscount } from '../src/readApi/publicJson.ts'
 import { respondToReadApi } from '../src/readApi/handleReadApi.ts'
 import { fakeEnv, subject, token } from './gmail-probe.ts'
 
@@ -63,7 +64,24 @@ export async function checkProducts(db: D1Database, legacyBox: string) {
     assert.equal(res?.status, 200)
     const json = await res!.text()
     assert.equal(json.includes(String(row?.discount_id)), visible)
-    assert.doesNotMatch(json, /regular_?price|discount_?price|stock|message_id|claim_token/i)
+    assert.doesNotMatch(json, /regular_price|discount_price|message_id|claim_token|intake_jobs|SDGS/i)
+    if (visible) {
+      const expected: PublicDiscount = {
+        id: String(row?.discount_id), shopId, subject: '架空パン', content: null,
+        regularPrice: 500, discountPrice: 320, stock: 2,
+        startsAt: '2026-12-30T23:30:00Z', endsAt: '2026-12-31T01:00:05Z',
+      }
+      const findProduct = (items: Array<{ id: string }>) => items.find(item => item.id === expected.id)
+      assert.deepEqual(findProduct(JSON.parse(json).items), expected)
+      const paths: string[] = [`discounts/${expected.id}`, `shops/${shopId}/discounts`]
+      for (const path of paths) {
+        const result = await respondToReadApi(new Request(`http://localhost/api/v1/${path}`),
+          { database: db, now: new Date('2026-12-' + time + 'Z') })
+        assert.equal(result?.status, 200)
+        const body = JSON.parse(await result!.text())
+        assert.deepEqual(path.startsWith('shops/') ? findProduct(body.items) : body, expected)
+      }
+    }
   }
   assert.equal(await count(), 1)
   for (const [id, from, to] of [

@@ -6,7 +6,7 @@
 
 - #113 の Cursor はジョブとは別に受信箱単位で進むため、gmail_poll_state を追加した。ページ移動と受付確定を別々に再実行できる。占有と待機は Unix 秒で比較する。
 - [0003 の店舗登録検証](gmail-intake.md) で held、succeeded、shop_id を追加。
-- [0004](../workers/migrations/0004_product_registration.sql) は #63 と合わせたローカル検証用の変更案。discounts の regular_price、discount_price、stock は全て NULL（旧行）または全て非負の安全整数。割引価格は定価以下。商品 UUID は discounts.id、対象店舗は既存の discounts.shop_id を使う。価格・在庫の公開合意はない。
+- [0004](../workers/migrations/0004_product_registration.sql) は #63 と合わせた通常の割引 GET が参照する migration。discounts の regular_price、discount_price、stock は全て NULL（旧行）または全て非負の安全整数。割引価格は定価以下。商品 UUID は discounts.id、対象店舗は既存の discounts.shop_id を使う。[公開仕様](api-contract.md) に従い3項目を返す。
 - intake_jobs の成功時だけ shop_id または discount_id の片方を必須にする。各列の UNIQUE と遅延外部キーで結果の共有と欠落を防ぐ。店舗作成結果の一意性は、同じ店舗への複数商品登録を妨げない。参照中の店舗・割引の物理削除には履歴の扱いを先に決める必要がある。product_only は旧商品保留を店舗作成に転用させないための印。以下は 0002 時点。
 - intake_jobs は Gmail のキーを必須とし、状態は received、rejected と後続処理用の running、failed に限定する。CLI 拡張時は後続 migration で source と受信箱 FK の必須条件を入力元別に変更し、submission_id、input_hash、actor_id を追加する案。grant_id、候補件数、成功状態は権限・候補・監査の導入時に検討する。
 
@@ -21,7 +21,7 @@
 |実装済み|列と制約|
 |---|---|
 |shops|id TEXT PK（空白不可）、name・address TEXT（既定は空文字）、name_search・address_search TEXT、latitude・longitude REAL?（両方 NULL または緯度 ±90、経度 ±180 以内）、created_at・updated_at TEXT|
-|discounts|id TEXT PK（空白不可）、shop_id TEXT FK → shops.id ON DELETE CASCADE、subject・content TEXT?、starts_at・ends_at TEXT?（両方あれば開始 < 終了）、created_at・updated_at TEXT。idx_discounts_shop_id が親別検索を支える|
+|discounts|id TEXT PK（空白不可）、shop_id TEXT FK → shops.id ON DELETE CASCADE、subject・content TEXT?、regular_price・discount_price・stock INTEGER?、starts_at・ends_at TEXT?（両方あれば開始 < 終了）、created_at・updated_at TEXT。idx_discounts_shop_id が親別検索を支える|
 
 - **再現性を確認**。[ローカル手順](workers-local.md) と [Workers のスクリプト](../workers/package.json) は D1 バインディング DB を使う。空の一時ローカル D1 に migration と [開発 seed](../workers/seeds/development.sql) を適用し店舗4件・割引8件、foreign_key_check 違反なし。PostgreSQL 固有型や本番公開への依存はなく、記載された完了条件3点を既存部分で確認した。追加案の完成や Issue の終了を意味しない。
 - **#42 との照合**。[読み取り SQL](../workers/src/readApi/d1Read.ts) は公開2表の列を明示する。[Shop](../frontend/src/types/shop.ts) は座標を number とし、座標欠落・範囲外の店舗を公開しない。[Discount](../frontend/src/types/discount.ts) は shopId が必須、件名・本文・期間は nullable、作成・更新日時は任意。DB に保存できても件名・本文がともに空なら表示対象外。販売前と終了済みは通常一覧から外し、終了済み詳細は他条件を満たせば取得可能。終了で行を削除しない。[API 契約](api-contract.md) の商品項目・書き込み6操作は未確定。
@@ -117,7 +117,7 @@ UNIQUE(mailbox_id, message_id) と UNIQUE(submission_id)。CHECK で入力元ご
 
 割引更新時は既存の discounts.shop_id と指定親の一致を反映条件に含める。FK 2本だけでは保証できない。親未確定の割引はジョブを held に留め、店舗登録後に解決する。索引は (decision, kind)、(shop_id)、(discount_id)。公開前の値を検索用列や公開用キャッシュにも書かない。
 
-店舗は name・address、割引は subject・content・starts_at・ends_at を基本とし、商品名・定価・割引価格・在庫数は #42・#87 の合意まで公開列や必須値にしない。検索用の正規化値は反映時に再生成する。[住所変換](geocoding-workers.md) の accepted_candidate でも review に留め、service_error なら failed。直接入力も確認し、住所・座標変更時は確認をやり直す。
+店舗は name・address、割引は subject・content・starts_at・ends_at を基本とし、商品名は subject、定価・割引価格・在庫数は nullable な公開項目とする。検索用の正規化値は反映時に再生成する。[住所変換](geocoding-workers.md) の accepted_candidate でも review に留め、service_error なら failed。直接入力も確認し、住所・座標変更時は確認をやり直す。
 
 ### sender_grants — 送信者と操作範囲
 
