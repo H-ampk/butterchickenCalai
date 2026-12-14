@@ -137,6 +137,8 @@ test('local D1 migration, constraints, and development seed', { timeout: 180_000
         { name: 'ends_at', type: 'TEXT', notnull: 0, dflt_value: null, pk: 0 },
         { name: 'created_at', type: 'TEXT', notnull: 1, dflt_value: null, pk: 0 },
         { name: 'updated_at', type: 'TEXT', notnull: 1, dflt_value: null, pk: 0 },
+        ...['regular_price', 'discount_price', 'stock'].map(name =>
+          ({ name, type: 'INTEGER', notnull: 0, dflt_value: null, pk: 0 })),
       ],
     )
     assert.equal(schema[2].results[0]?.table, 'shops')
@@ -145,7 +147,10 @@ test('local D1 migration, constraints, and development seed', { timeout: 180_000
     assert.equal(schema[2].results[0]?.on_delete, 'CASCADE')
     assert.equal(schema[3].results[0]?.foreign_keys, 1)
     assert.deepEqual(schema[4].results, [])
-    assert.deepEqual(schema[5].results, [{ name: '0001_initial.sql' }, { name: '0002_gmail_intake.sql' }, { name: '0003_shop_registration.sql' }])
+    assert.deepEqual(schema[5].results, [
+      { name: '0001_initial.sql' }, { name: '0002_gmail_intake.sql' },
+      { name: '0003_shop_registration.sql' }, { name: '0004_product_registration.sql' },
+    ])
     assert.deepEqual(schema[6].results, [{ name: 'idx_discounts_shop_id' }, { name: 'idx_intake_jobs_state_lease' }])
     const plan = String(schema[7].results[0]?.detail ?? '')
     assert.equal(plan.length > 0, true)

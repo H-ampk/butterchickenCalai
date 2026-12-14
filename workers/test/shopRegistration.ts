@@ -7,6 +7,8 @@ import { fakeEnv, subject, token } from './gmail-probe.ts'
 export async function checkRegistration(db: D1Database) {
   const command = { kind: 'shop', name: '架空Ａ', latitude: -90, longitude: 180 } as const
   assert.equal(shopData(command)?.search, '架空a')
+  assert.ok(shopData({ ...command, name: '🍞'.repeat(100) }))
+  assert.equal(shopData({ ...command, name: '🍞'.repeat(101) }), null)
   for (const patch of [{ name: '　' }, { latitude: NaN }, { latitude: -91 },
     { longitude: Infinity }, { longitude: -181 }]) {
     assert.equal(shopData({ ...command, ...patch }), null)

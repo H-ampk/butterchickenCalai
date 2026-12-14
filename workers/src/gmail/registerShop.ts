@@ -5,6 +5,7 @@ import type { GmailSecrets } from './auth.ts'
 import { gmailClient } from './client.ts'
 import type { Key } from './poll.ts'
 import { FetchFailure } from './response.ts'
+import { registerProduct, type ProductPermission } from './registerProduct.ts'
 
 // OAuth は受信箱へのアクセス専用。送信者の確認はメッセージ単位で別途行う。
 export interface SenderAuthorization {
@@ -20,7 +21,7 @@ interface Options extends Key {
 
 export function shopData(command: ShopCommand) {
   const { name, latitude, longitude } = command
-  if (typeof name !== 'string' || name.length > 256 ||
+  if (typeof name !== 'string' || [...name.trim()].length > 100 ||
       /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp},，"']/u.test(name) ||
       !hasValidShopCoordinates(latitude, longitude)) return null
   const search = normalizeSearchText(name)
@@ -33,17 +34,29 @@ const release = 'processed_at = unixepoch(), claim_token = NULL, lease_until = N
 
 // ローカル検証用。HTTP / scheduled から呼び出さない。
 export async function registerShop(db: D1Database, options: Options) {
+  return registerMail(db, { ...options, product: undefined })
+}
+
+export async function registerMail(db: D1Database, options: Options & { product?: ProductPermission }) {
   const { mailboxId, messageId, env, request, sender, permitPublication } = options
   const key = Object.freeze({ mailboxId, messageId })
   const token = crypto.randomUUID()
+  // 例外や応答喪失で running が残った場合も、期限切れのたびに無制限に再取得しない。
+  await db.prepare(`UPDATE intake_jobs SET state='failed', error_code='attempt_limit',
+    retryable=0, ${release} WHERE mailbox_id=? AND message_id=? AND attempts >= 5
+    AND ((state='running' AND lease_until <= unixepoch()) OR (state='failed' AND retryable=1))`)
+    .bind(mailboxId, messageId).run()
   const job = await db.prepare(`
     UPDATE intake_jobs SET state = 'running', claim_token = ?, lease_until = unixepoch() + 60,
-      attempts = attempts + 1, processed_at = NULL, error_code = NULL, retryable = 0
-    WHERE mailbox_id = ? AND message_id = ? AND (
+      attempts = attempts + 1, processed_at = NULL, error_code = NULL, retryable = 0,
+      product_only = CASE WHEN error_code='product' THEN 1 ELSE product_only END
+    WHERE mailbox_id = ? AND message_id = ? AND attempts < 5 AND (
+      (state = 'held' AND error_code = 'product' AND ? = 1) OR
       state = 'received' OR (state = 'failed' AND retryable = 1)
       OR (state = 'running' AND lease_until <= unixepoch()))
-    RETURNING id, attempts
-  `).bind(token, mailboxId, messageId).first<{ id: string, attempts: number }>()
+    RETURNING id, attempts, product_only
+  `).bind(token, mailboxId, messageId, Number(!!options.product))
+    .first<{ id: string, attempts: number, product_only: number }>()
   if (!job) return 'unavailable'
 
   const guard = [job.id, token]
@@ -68,8 +81,11 @@ export async function registerShop(db: D1Database, options: Options) {
   }
   if (!mail) return finish('rejected', 'subject')
   const command = Object.freeze(parseMailCommand(mail.subject, mail.body))
-  if (command.kind === 'product') return finish('held', 'product')
-  if (command.kind !== 'shop') return finish('rejected', 'invalid')
+  if (command.kind === 'product') {
+    if (!options.product) return finish('held', 'product')
+    return registerProduct(db, key, command, options.product, { owner, release, guard, finish })
+  }
+  if (command.kind !== 'shop' || job.product_only) return finish('rejected', 'invalid')
   const shop = shopData(command)
   if (!shop) return finish('rejected', 'invalid')
   try {
