@@ -45,7 +45,9 @@ export async function checkProducts(db: D1Database, legacyBox: string) {
   assert.deepEqual(saved, { shop_id: shopId, subject: '架空パン', regular_price: 500,
     discount_price: 320, stock: 2, starts_at: '2026-12-30T23:30:00Z', ends_at: '2026-12-31T01:00:05Z' })
   for (const [regular, discount, stock] of [
-    [null, 0, 1], [10, 11, 0], [10, 1.5, 1], [10, 1, -1], [10, 1, 9007199254740992],
+    [null, 0, 1], [10, null, 1], [10, 1, null], [null, null, 1], [10, null, null], [null, 1, null],
+    ['10x', 1, 1], [10, '1.5', 1], [10, 1, '1e-1'], ['9007199254740992', 1, 0],
+    [10, 11, 0], [10, 1.5, 1], [10, 1, -1], [10, 1, 9007199254740992],
   ]) {
     await assert.rejects(db.prepare(`UPDATE discounts SET regular_price=?, discount_price=?, stock=?
       WHERE id=?`).bind(regular, discount, stock, row?.discount_id).run(), /CHECK constraint/)
@@ -66,14 +68,16 @@ export async function checkProducts(db: D1Database, legacyBox: string) {
   assert.equal(await count(), 1)
   for (const [id, from, to] of [
     ['missing', shopId, 'absent'], ['blank', '架空パン', ' '], ['long', '架空パン', 'あ'.repeat(121)],
-    ['negative', '500', '-1'], ['over', '320', '501'], ['stock', ',2,', ',1.5,'],
+    ['negative', ',500,', ',-1,'], ['over', ',320,', ',501,'], ['stock', ',2,', ',1.5,'],
+    ['priceLimit', ',500,', ',9007199254740992,'], ['utcZero', '2026-12-31', '0001-01-01'],
     ['overflow', ',2,', ',9007199254740992,'], ['date', '12-31', '02-30'],
     ['time', '08:30', '24:00'], ['equal', '10:00:05', '08:30:00'],
   ]) {
     assert.equal(await registerMail(db, await setup(id, valid.replace(from, to))), 'rejected', id)
   }
-  for (const [id, body] of [['decimal', valid.replace('320', '320.0')],
-    ['overnight', valid.replace('08:30', '23:00')], ['duplicate', valid.replace('320', '300')]]) {
+  assert.equal((await job('utcZero'))?.claim_token, null)
+  for (const [id, body] of [['decimal', valid.replace(',320,', ',320.0,')],
+    ['overnight', valid.replace('08:30', '23:00')], ['duplicate', valid.replace(',320,', ',300,')]]) {
     const options = await setup(id, body)
     assert.equal(await registerMail(db, options), 'held')
     assert.equal((await job(id))?.error_code, id)
@@ -134,7 +138,42 @@ export async function checkProducts(db: D1Database, legacyBox: string) {
   assert.equal((await job('retry'))?.state, 'succeeded')
   assert.equal(await registerMail(db, retry), 'unavailable')
   assert.equal(await count(), 3)
+  for (const [status, state, reason, retryable] of [
+    [401, 'failed', 'access', 0], [403, 'failed', 'access', 0], [404, 'rejected', 'not_found', 0],
+    [503, 'failed', 'temporary', 1],
+  ] as const) {
+    const id = 'http' + status
+    const options = await setup(id)
+    const request: typeof fetch = async (_, init) => init?.method === 'POST'
+      ? Response.json(token) : new Response(null, { status })
+    assert.equal(await registerMail(db, { ...options, request }), state)
+    const failure = await job(id)
+    assert.deepEqual([failure?.error_code, failure?.retryable, failure?.claim_token], [reason, retryable, null])
+    assert.equal(await registerMail(db, options), retryable ? 'held' : 'unavailable')
+  }
+  const max = Number.MAX_SAFE_INTEGER
+  for (const date of ['0001-01-01', '9999-12-31']) {
+    const name = date.repeat(12)
+    const options = await setup(date, `表追加,商品,${shopId},${name},${max},${max},${max},${date},09:00,23:59:59`)
+    assert.equal(await registerMail(db, options), 'succeeded')
+    assert.deepEqual(await db.prepare(`SELECT starts_at, ends_at, regular_price, discount_price, stock
+      FROM discounts WHERE id=?`).bind((await job(date))?.discount_id).first(), {
+      starts_at: date + 'T00:00:00Z', ends_at: date + 'T14:59:59Z',
+      regular_price: max, discount_price: max, stock: max,
+    })
+  }
   // 遅延外部キー違反はローカル D1 で internal error になる場合がある。確定後の値を検査する。
+  for (const [table, body] of [
+    ['shops', '表追加,店舗,未挿入,32,132'], ['discounts', valid.replace('架空パン', '未挿入')],
+  ]) {
+    const options = await setup(table, body)
+    await db.prepare(`CREATE TRIGGER skip_row BEFORE INSERT ON ${table} BEGIN SELECT RAISE(IGNORE); END`).run()
+    await assert.rejects(registerMail(db, options))
+    await db.prepare('DROP TRIGGER skip_row').run()
+    const after = await job(table)
+    assert.deepEqual([after?.state, after?.shop_id, after?.discount_id, after?.processed_at],
+      ['running', null, null, null])
+  }
   await assert.rejects(db.prepare("UPDATE intake_jobs SET discount_id='missing' WHERE id='legacy'").run())
   assert.equal(await db.prepare("SELECT discount_id FROM intake_jobs WHERE id='legacy'").first('discount_id'),
     row?.discount_id)

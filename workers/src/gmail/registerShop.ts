@@ -61,7 +61,7 @@ export async function registerMail(db: D1Database, options: Options & { product?
 
   const guard = [job.id, token]
   async function finish(state: 'failed' | 'held' | 'rejected', reason: string) {
-    const retry = state === 'failed' && job!.attempts < 5
+    const retry = state === 'failed' && reason === 'temporary' && job!.attempts < 5
     const row = await db.prepare(`UPDATE intake_jobs SET state = ?, error_code = ?, retryable = ?,
       ${release} WHERE ${owner} RETURNING id`).bind(state, reason, Number(retry), ...guard).first()
     return row ? state : 'lost'
@@ -73,6 +73,8 @@ export async function registerMail(db: D1Database, options: Options & { product?
   } catch (error) {
     if (error instanceof FetchFailure) {
       switch (error.code) {
+        case 'auth': case 'unauthorized': case 'forbidden': case 'redirect':
+          return finish('failed', 'access')
         case 'mime': case 'decode': case 'body_size': case 'response_size': case 'not_found':
           return finish('rejected', error.code)
       }

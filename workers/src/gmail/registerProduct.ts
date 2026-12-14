@@ -18,7 +18,10 @@ interface Claim {
 
 // 暦・時分秒の形式は再取得直後の parseMailCommand で検証済み。ローカルでは JST 固定。
 function utc(date: string, time: string) {
-  return new Date(`${date}T${time}+09:00`).toISOString().replace('.000Z', 'Z')
+  const instant = new Date(`${date}T${time}+09:00`)
+  const year = instant.getUTCFullYear()
+  if (!Number.isFinite(year) || year < 1 || year > 9999) return null
+  return instant.toISOString().replace('.000Z', 'Z')
 }
 
 export async function registerProduct(
@@ -28,7 +31,7 @@ export async function registerProduct(
   const { shopId, productName, regularPrice, discountPrice, stock, date, startTime, endTime } = command
   const start = utc(date, startTime)
   const end = utc(date, endTime)
-  if (!productName.trim() || [...productName].length > 120 || start === end ||
+  if (!start || !end || !productName.trim() || [...productName].length > 120 || start === end ||
       !Number.isSafeInteger(stock) || stock < 0) return finish('rejected', 'invalid')
   if (regularPrice.includes('.') || discountPrice.includes('.')) return finish('held', 'decimal')
   const regular = Number(regularPrice)
