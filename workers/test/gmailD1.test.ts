@@ -175,11 +175,6 @@ test('開発 seed 入りローカル D1 で受付、再起動、占有と公開�
 
     assert.deepEqual(await rows('shops'), shops)
     assert.deepEqual(await rows('discounts'), discounts)
-    for (const endpoint of ['shops', 'discounts', 'intake_jobs', 'gmail_poll_state']) {
-      const response = await handleRequest(new Request('http://localhost/api/v1/' + endpoint), { DB: db })
-      assert.equal(response.status, endpoint.includes('_') ? 404 : 200)
-      assert.doesNotMatch(await response.text(), /PRIVATE_BOX|message_id|claim_token/)
-    }
     const stored = [await rows('intake_jobs'), await rows('gmail_poll_state'),
       logs.map(l => l.mock.calls.map(c => c.arguments))]
     assert.doesNotMatch(JSON.stringify(stored), /PRIVATE_BODY|fake-access|fake-client|fake-secret|fake-refresh/)
@@ -202,6 +197,11 @@ test('開発 seed 入りローカル D1 で受付、再起動、占有と公開�
     assert.deepEqual(await rows('intake_jobs'), before.map(row => ({
       ...row, discount_id: null, product_only: Number(row.id === 'legacy'),
     })))
+    for (const endpoint of ['shops', 'discounts', 'intake_jobs', 'gmail_poll_state']) {
+      const response = await handleRequest(new Request('http://localhost/api/v1/' + endpoint), { DB: db })
+      assert.equal(response.status, endpoint.includes('_') ? 404 : 200)
+      assert.doesNotMatch(await response.text(), /PRIVATE_BOX|message_id|claim_token/)
+    }
     await t.test('店舗登録、公開制御、競合と原子的な確定', () => checkRegistration(db))
     assert.deepEqual((await rows('shops')).filter(row => shops.some(old => old.id === row.id)), shops)
     assert.deepEqual(await rows('discounts'), discounts.map(row => ({

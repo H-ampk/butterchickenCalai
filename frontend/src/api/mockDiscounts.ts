@@ -8,6 +8,9 @@ export const mockDiscounts: readonly Discount[] = [
   {
     id: 'dev-discount-01',
     shopId: 'dev-shop-01',
+    regularPrice: 500,
+    discountPrice: 450,
+    stock: 0,
     subject: '架空の日替わり',
     content: '10%OFF',
     startsAt: '2026-10-01T00:00:00Z',
@@ -18,6 +21,9 @@ export const mockDiscounts: readonly Discount[] = [
   {
     id: 'dev-discount-02',
     shopId: 'dev-shop-02',
+    regularPrice: null,
+    discountPrice: null,
+    stock: null,
     subject: '架空の定番',
     content: '50円引き',
     startsAt: '2026-10-01T00:00:00Z',
@@ -28,6 +34,9 @@ export const mockDiscounts: readonly Discount[] = [
   {
     id: 'dev-discount-03',
     shopId: 'dev-shop-03',
+    regularPrice: null,
+    discountPrice: null,
+    stock: null,
     subject: '架空の予告',
     content: '開始前',
     startsAt: '2026-12-01T00:00:00Z',
@@ -38,6 +47,9 @@ export const mockDiscounts: readonly Discount[] = [
   {
     id: 'dev-discount-04',
     shopId: 'dev-shop-04',
+    regularPrice: null,
+    discountPrice: null,
+    stock: null,
     subject: '架空の終了済み',
     content: '終了後も残す',
     startsAt: '2026-01-01T00:00:00Z',
@@ -48,6 +60,9 @@ export const mockDiscounts: readonly Discount[] = [
   {
     id: 'dev-discount-05',
     shopId: 'dev-shop-05',
+    regularPrice: null,
+    discountPrice: null,
+    stock: null,
     subject: '開始時刻が空の草案',
     content: 'startsAt は null',
     startsAt: null,

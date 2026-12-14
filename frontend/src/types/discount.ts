@@ -6,6 +6,9 @@
 export interface Discount {
   id: string
   shopId: string
+  regularPrice: number | null
+  discountPrice: number | null
+  stock: number | null
   subject: string | null
   content: string | null
   startsAt: string | null

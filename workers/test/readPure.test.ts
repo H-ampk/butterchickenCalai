@@ -48,6 +48,9 @@ function discount(overrides: Partial<DiscountSourceRow> = {}): DiscountSourceRow
   return {
     id: 'discount_1',
     shop_id: 'shop_1',
+    regular_price: null,
+    discount_price: null,
+    stock: null,
     subject: '件名',
     content: null,
     starts_at: '2026-11-01T00:00:00Z',
@@ -392,7 +395,7 @@ test('ended discounts stay out of the list and remain available as a detail', ()
   assert.equal(endedDetail.status, 'ok')
   if (endedDetail.status === 'ok') {
     assert.equal(endedDetail.body.endsAt, NOW_TEXT)
-    assert.deepEqual(Object.keys(endedDetail.body), ['id', 'shopId', 'subject', 'content', 'startsAt', 'endsAt'])
+    assert.deepEqual(Object.keys(endedDetail.body), ['id', 'shopId', 'subject', 'regularPrice', 'discountPrice', 'stock', 'content', 'startsAt', 'endsAt'])
     assert.equal(JSON.stringify(endedDetail.body).includes('createdAt'), false)
     assert.equal(JSON.stringify(endedDetail.body).includes('updatedAt'), false)
   }
@@ -669,4 +672,21 @@ test('visibility modules do not query D1, and only the executor reads the clock'
       assert.equal(/new Date\(\)/.test(source), false, name)
     }
   }
+})
+
+test('product numbers preserve zero and safe integers and reject invalid storage', () => {
+  for (const n of [0, Number.MAX_SAFE_INTEGER]) {
+    const result = toPublicDiscount(discount({ regular_price: n, discount_price: n, stock: n }))
+    assert.equal(result?.body.regularPrice, n)
+    assert.equal(result?.body.discountPrice, n)
+    assert.equal(result?.body.stock, n)
+  }
+  const product = discount({ regular_price: 1, discount_price: 0, stock: 0 })
+  assert.equal(toPublicDiscount(product)?.body.discountPrice, 0)
+  for (const key of ['regular_price', 'discount_price', 'stock']) {
+    for (const value of ['0', false, null, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      assert.equal(toPublicDiscount({ ...product, [key]: value }), null)
+    }
+  }
+  assert.equal(toPublicDiscount({ ...product, discount_price: 2 }), null)
 })

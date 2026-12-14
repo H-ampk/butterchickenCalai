@@ -23,9 +23,16 @@ export type ShopSourceRow = {
   [extra: string]: unknown
 }
 
+function isProductNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
 export type DiscountSourceRow = {
   id: unknown
   shop_id: unknown
+  regular_price: unknown
+  discount_price: unknown
+  stock: unknown
   subject: unknown
   content: unknown
   starts_at: unknown
@@ -51,6 +58,9 @@ export type PublicShop = {
 export type PublicDiscount = {
   id: string
   shopId: string
+  regularPrice: number | null
+  discountPrice: number | null
+  stock: number | null
   subject: string | null
   content: string | null
   startsAt: string | null
@@ -135,6 +145,12 @@ function publicDiscountText(value: unknown): string | null | undefined {
 export function toPublicDiscount(row: DiscountSourceRow): SortablePublic<PublicDiscount> | null {
   const id = nonEmptyId(row.id)
   const shopId = nonEmptyId(row.shop_id)
+  const { regular_price: regularPrice, discount_price: discountPrice, stock } = row
+  if (!(regularPrice === null && discountPrice === null && stock === null) &&
+      !(isProductNumber(regularPrice) && isProductNumber(discountPrice) &&
+        isProductNumber(stock) && discountPrice <= regularPrice)) {
+    return null
+  }
   const subject = publicDiscountText(row.subject)
   const content = publicDiscountText(row.content)
   const starts = readStoredUtcInstant(row.starts_at)
@@ -164,6 +180,9 @@ export function toPublicDiscount(row: DiscountSourceRow): SortablePublic<PublicD
       id,
       shopId,
       subject,
+      regularPrice,
+      discountPrice,
+      stock,
       content,
       startsAt: starts.kind === 'absent' ? null : starts.text,
       endsAt: ends.kind === 'absent' ? null : ends.text,
